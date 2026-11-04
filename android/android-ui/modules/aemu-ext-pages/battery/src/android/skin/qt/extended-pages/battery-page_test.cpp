@@ -19,17 +19,20 @@
 #include <QApplication>
 #include <QComboBox>
 #include <QCoreApplication>
+#include <QSettings>
 #include <QSlider>
 #include <chrono>
 #include <thread>
 // #include <QTest>
 
+#include "android/avd/info.h"
+#include "android/avd/util.h"
 #include "android/cmdline-definitions.h"
-#include "host-common/hw-config.h"
 #include "android/console.h"
 #include "android/emulation/control/battery_agent.h"
 #include "android/skin/qt/extended-pages/battery-controller.h"
 #include "android/skin/qt/qt-settings.h"
+#include "host-common/hw-config.h"
 #include "ui_battery-page.h"
 
 using ::testing::_;
@@ -55,6 +58,7 @@ protected:
         // Isolate QSettings to a test-specific file.
         QCoreApplication::setOrganizationName("GoogleTest");
         QCoreApplication::setApplicationName("BatteryPageTest");
+        QSettings().clear();
 
         // Create the page and inject the mock controller.
         AndroidHwConfig& hwCfg = *getConsoleAgents()->settings->hw();
@@ -66,7 +70,24 @@ protected:
         m_page->setControllerForTest(std::move(mockController));
     }
 
-    void TearDown() override { m_page.reset(); }
+    void TearDown() override {
+        m_page.reset();
+        QSettings().clear();
+        getConsoleAgents()->settings->inject_AvdInfo(nullptr);
+        if (m_avdInfo) {
+            avdInfo_free(m_avdInfo);
+            m_avdInfo = nullptr;
+        }
+    }
+
+    void setAvdFlavor(AvdFlavor flavor) {
+        if (m_avdInfo) {
+            getConsoleAgents()->settings->inject_AvdInfo(nullptr);
+            avdInfo_free(m_avdInfo);
+        }
+        m_avdInfo = avdInfo_new_for_testing(flavor);
+        getConsoleAgents()->settings->inject_AvdInfo(m_avdInfo);
+    }
 
     // Helper to find a widget by its object name.
     template <typename T>
@@ -76,6 +97,7 @@ protected:
 
     std::unique_ptr<BatteryPage> m_page;
     MockBatteryController* m_mockController;
+    AvdInfo* m_avdInfo = nullptr;
 
 private:
     // Mock AndroidHardware and other dependencies needed by the page.
@@ -174,4 +196,39 @@ TEST_F(BatteryPageTest, SavesAndLoadsStateFromSettings) {
 
     // 3. Verify the new page loaded the saved state.
     EXPECT_EQ(new_page->findChild<QSlider*>("bat_levelSlider")->value(), 42);
+}
+
+// Test that glasses AVDs default to AC charger and charging status.
+TEST_F(BatteryPageTest, GlassesAvdDefaultsToAcCharging) {
+    setAvdFlavor(AVD_GLASSES);
+
+    BatteryState capturedState;
+    EXPECT_CALL(*m_mockController, setBattery(_))
+            .WillOnce(SaveArg<0>(&capturedState));
+    m_page->show();
+
+    EXPECT_EQ(capturedState.charger, BATTERY_CHARGER_AC);
+    EXPECT_EQ(capturedState.status, BATTERY_STATUS_CHARGING);
+    EXPECT_EQ(find<QComboBox>("bat_chargerBox")->currentData().toInt(),
+              BATTERY_CHARGER_AC);
+    EXPECT_EQ(find<QComboBox>("bat_statusBox")->currentData().toInt(),
+              BATTERY_STATUS_CHARGING);
+}
+
+// Test that phone AVDs continue to default to no charger and not-charging
+// status.
+TEST_F(BatteryPageTest, PhoneAvdDefaultsToNoCharger) {
+    setAvdFlavor(AVD_PHONE);
+
+    BatteryState capturedState;
+    EXPECT_CALL(*m_mockController, setBattery(_))
+            .WillOnce(SaveArg<0>(&capturedState));
+    m_page->show();
+
+    EXPECT_EQ(capturedState.charger, BATTERY_CHARGER_NONE);
+    EXPECT_EQ(capturedState.status, BATTERY_STATUS_NOT_CHARGING);
+    EXPECT_EQ(find<QComboBox>("bat_chargerBox")->currentData().toInt(),
+              BATTERY_CHARGER_NONE);
+    EXPECT_EQ(find<QComboBox>("bat_statusBox")->currentData().toInt(),
+              BATTERY_STATUS_NOT_CHARGING);
 }
