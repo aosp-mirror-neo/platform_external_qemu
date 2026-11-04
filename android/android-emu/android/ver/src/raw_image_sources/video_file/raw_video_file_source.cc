@@ -27,6 +27,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <tuple>
@@ -184,10 +185,11 @@ RawVideofileSource::RawVideofileSource(RawVideofileSource::VideoFile videoFile)
     : mVideoFile(std::move(videoFile)) {
     // Assuming 30 fps for the moment
     us_per_frame_ = 33333;
-    seek_threshold_pts_ = this->GetPtsFromUs(us_per_frame_) * 10;
     last_update_time_us_ = 0;
-    last_update_time_pts_ = 0;
+    last_update_time_pts_ = std::numeric_limits<int64_t>::min();
+    prev_frame_pts_ = std::numeric_limits<int64_t>::min();
     paused_ = false;
+    at_eof_ = false;
 }
 
 std::unique_ptr<RawVideofileSource> RawVideofileSource::Create(
@@ -205,10 +207,17 @@ int RawVideofileSource::Start(VerImageFormat pixel_format, int width, int height
     const int err = ::av_seek_frame(mVideoFile.formatCtx.get(), -1, 0,
                                     AVSEEK_FLAG_BACKWARD);
     if (err >= 0) {
+        avcodec_flush_buffers(mVideoFile.codecCtx.get());
+        last_update_time_us_ = 0;
+        last_update_time_pts_ = std::numeric_limits<int64_t>::min();
+        prev_frame_pts_ = std::numeric_limits<int64_t>::min();
+        at_eof_ = false;
         mConverterCache.clear();
         mFrameCache.reset(::av_frame_alloc());
+        mNextFrameCache.reset(::av_frame_alloc());
         mConvertedFrameCache.reset(::av_frame_alloc());
-        return (mFrameCache || mConvertedFrameCache) ? 0 : -1;
+        return (mFrameCache && mNextFrameCache && mConvertedFrameCache) ? 0
+                                                                        : -1;
     } else {
         derror("av_seek_frame: err=%d", err);
         return err;
@@ -219,17 +228,27 @@ absl::StatusOr<std::optional<RawImageToken>> RawVideofileSource::UpdateImage(
         int64_t target_time_us,
         std::optional<RawImageToken> token,
         std::function<absl::Status(const RawImageBufferView*)> updater) {
-    if (!mFrameCache || !mConvertedFrameCache) {
+    if (!mFrameCache || !mNextFrameCache || !mConvertedFrameCache) {
         return absl::FailedPreconditionError("Video source is not started");
     }
     int64_t target_time_pts = GetPtsFromUs(target_time_us);
     // If the time has not changed, we're probably paused
     paused_ = (last_update_time_us_ == target_time_us);
 
+    // If the caller already holds the frame covering target_time_pts, avoid
+    // redundant seeks and decodes.
+    if (token.has_value() && token->token == last_update_time_pts_ &&
+        target_time_pts > prev_frame_pts_ &&
+        (target_time_pts <= last_update_time_pts_ || at_eof_)) {
+        last_update_time_us_ = target_time_us;
+        return std::nullopt;
+    }
+
+    int max_skip = 100;
     // If our requested target time has gone backwards, or is suitably far
     // ahead, seek
     if (target_time_us < last_update_time_us_ ||
-        target_time_pts - last_update_time_pts_ > seek_threshold_pts_) {
+        target_time_us - last_update_time_us_ > us_per_frame_ * 10) {
         int err = ::av_seek_frame(mVideoFile.formatCtx.get(),
                                   mVideoFile.videoStreamIndex, target_time_pts,
                                   AVSEEK_FLAG_BACKWARD);
@@ -238,43 +257,46 @@ absl::StatusOr<std::optional<RawImageToken>> RawVideofileSource::UpdateImage(
                     "%s:%d av_seek_frame: err=%d", __func__, __LINE__, err));
         }
         avcodec_flush_buffers(mVideoFile.codecCtx.get());
-    } else if (last_update_time_pts_ > target_time_pts) {
-        // We're actually already ahead, nothing to do.
+        last_update_time_pts_ = std::numeric_limits<int64_t>::min();
+        prev_frame_pts_ = std::numeric_limits<int64_t>::min();
+        at_eof_ = false;
+        max_skip = 1000;
+    } else if (last_update_time_pts_ > target_time_pts || at_eof_) {
+        // We're actually already ahead (or at EOF), nothing to do.
+        last_update_time_us_ = target_time_us;
         return std::nullopt;
     }
     last_update_time_us_ = target_time_us;
-    // If we're paused and up to date, we don't need to do anything.
-    // Otherwise the requestor either has no current image, or has
-    // an image that is not up to date with what we're providing
-    if (paused_ && token.has_value() &&
-        token.value().token == last_update_time_pts_) {
-        return std::nullopt;
-    }
 
     int err = 0;
-    int max_skip = 100;
-    int64_t last_frame_pts;
+    bool decoded_any_frame = false;
+    int64_t prev_pts = prev_frame_pts_;
     int64_t curr_frame_pts = last_update_time_pts_;
     do {
-        last_frame_pts = curr_frame_pts;
         err = decodeNextFrame();
         if (err < 0) {
             break;
         }
+        decoded_any_frame = true;
+        prev_pts = curr_frame_pts;
         curr_frame_pts = mFrameCache->best_effort_timestamp;
-        if (mFrameCache->best_effort_timestamp > target_time_pts ||
-            mFrameCache->best_effort_timestamp == AV_NOPTS_VALUE) {
+        if (curr_frame_pts >= target_time_pts ||
+            curr_frame_pts == AV_NOPTS_VALUE) {
             break;
         }
         // Skip frames to catch up. If our pts goes backwards, we probably
         // looped the video, and should give up
         max_skip--;
         dprint("%s: Video source dropping frame at %.3f", __func__,
-                 GetUsFromPts(mFrameCache->best_effort_timestamp) / 1000000.0);
-    } while (!err && max_skip > 0 && curr_frame_pts > last_frame_pts);
+               GetUsFromPts(curr_frame_pts) / 1000000.0);
+    } while (!err && max_skip > 0 && curr_frame_pts > prev_pts);
 
     if (err == AVERROR_EOF) {
-        return std::nullopt;
+        at_eof_ = true;
+        if (!decoded_any_frame) {
+            return std::nullopt;
+        }
+        err = 0;
     }
     if (err >= 0) {
         err = convertFrameToRGBA();
@@ -298,10 +320,19 @@ absl::StatusOr<std::optional<RawImageToken>> RawVideofileSource::UpdateImage(
             dwarning(
                     "No best effort time available. Using provided time of %" PRId64,
                     last_update_time_us_);
-            frame_time = target_time_us;
+            frame_time = target_time_pts;
         }
         absl::Status ret = updater(&img);
         if (ret.ok()) {
+            if (prev_pts == std::numeric_limits<int64_t>::min()) {
+                const int64_t min_pts = std::min(target_time_pts, frame_time);
+                prev_frame_pts_ =
+                        (min_pts > std::numeric_limits<int64_t>::min())
+                                ? (min_pts - 1)
+                                : min_pts;
+            } else {
+                prev_frame_pts_ = prev_pts;
+            }
             last_update_time_pts_ = frame_time;
             return RawImageToken{frame_time};
         } else {
@@ -314,6 +345,7 @@ absl::StatusOr<std::optional<RawImageToken>> RawVideofileSource::UpdateImage(
 
 int RawVideofileSource::Stop() {
     mFrameCache.reset();
+    mNextFrameCache.reset();
     mConvertedFrameCache.reset();
     mConverterCache.clear();
     return 0;
@@ -349,15 +381,22 @@ int64_t RawVideofileSource::GetPtsFromUs(int64_t us) const {
 };
 
 int RawVideofileSource::decodeNextFrame() {
-    int err;
+    auto receiveBufferedFrame = [this]() -> int {
+        // Decode into mNextFrameCache and move into mFrameCache only on
+        // success so hitting AVERROR_EOF does not unref the last valid frame
+        // in mFrameCache.
+        int ret = ::avcodec_receive_frame(mVideoFile.codecCtx.get(),
+                                          mNextFrameCache.get());
+        if (ret >= 0) {
+            ::av_frame_unref(mFrameCache.get());
+            ::av_frame_move_ref(mFrameCache.get(), mNextFrameCache.get());
+            return 0;
+        }
+        return ret;
+    };
 
-    // First, try to receive a frame that might already be decoded.
-    // This is important because a single packet can contain multiple frames,
-    // or the decoder might have buffered frames.
-    err = ::avcodec_receive_frame(mVideoFile.codecCtx.get(), mFrameCache.get());
-    if (err >= 0) {
-        return 0;
-    } else if (err == AVERROR_EOF) {
+    int err = receiveBufferedFrame();
+    if (err >= 0 || err == AVERROR_EOF) {
         return err;
     } else if (err != AVERROR(EAGAIN)) {
         derror("avcodec_receive_frame: err=%d", err);
@@ -384,8 +423,7 @@ int RawVideofileSource::decodeNextFrame() {
             continue;
         }
 
-        err = ::avcodec_receive_frame(mVideoFile.codecCtx.get(),
-                                      mFrameCache.get());
+        err = receiveBufferedFrame();
         if (err >= 0) {
             return 0;
         } else if (err != AVERROR(EAGAIN)) {
@@ -394,12 +432,11 @@ int RawVideofileSource::decodeNextFrame() {
     }
 
     // When we hit EOF, we must drain the remainder of the frames to actually
-    // decode to the end of the file Subsequent calls will be caught by the
-    // avcodec_receive_frame at the top of the function
+    // decode to the end of the file. Subsequent calls will be caught by the
+    // avcodec_receive_frame at the top of the function.
     if (err == AVERROR_EOF) {
         avcodec_send_packet(mVideoFile.codecCtx.get(), nullptr);
-        err = ::avcodec_receive_frame(mVideoFile.codecCtx.get(),
-                                      mFrameCache.get());
+        err = receiveBufferedFrame();
         if (err >= 0) {
             return 0;
         } else if (err != AVERROR(EAGAIN) && err != AVERROR_EOF) {

@@ -358,4 +358,87 @@ INSTANTIATE_TEST_SUITE_P(PosterSideBySide,
                          PosterSideBySideTest,
                          ::testing::Values("vulkan", "gles"));
 
+TEST(SceneVideoSeekTest, CatchUpAndBackwardSeek) {
+    setupTestLibraryPaths();
+    std::vector<std::filesystem::path> resourcePaths = {
+            PathUtils::join(System::get()->getProgramDirectory(), "resources"),
+            System::get()->getProgramDirectory()};
+    std::filesystem::path vulkanDir = PathUtils::join(
+            System::get()->getProgramDirectory(), "lib64", "vulkan");
+
+    ASSERT_TRUE(ver_initialize(
+            resourcePaths, (const void*)LazyLoadedEGLDispatch::get(),
+            (const void*)LazyLoadedGLESv2Dispatch::get(), vulkanDir));
+
+    VerSceneConfig videoCfg(VerSceneConfig::Mode::VideoFile,
+                            VerSceneConfig::defaultArgumentForMode(
+                                    VerSceneConfig::Mode::VideoFile));
+    VerSceneHandle videoScene = ver_create_scene(videoCfg);
+    ASSERT_NE(videoScene, (VerSceneHandle)VER_INVALID_HANDLE);
+    ver_scene_load_user_resources(videoScene, []() {});
+
+    VerRenderViewHandle view = ver_create_render_view();
+    ASSERT_NE(view, (VerRenderViewHandle)VER_INVALID_HANDLE);
+
+    // 1. Decode initial frame at 0 us.
+    ver_scene_set_frame_time_us(videoScene, 0);
+    ver_scene_update(videoScene, false);
+    const uint64_t hashAt0 =
+            ver_scene_get_version_hash_for_view(videoScene, view);
+
+    // 2. Forward seek to 200 ms catches up to the target frame.
+    ver_scene_set_frame_time_us(videoScene, 200'000);
+    ver_scene_update(videoScene, false);
+    const uint64_t hashAt200ms =
+            ver_scene_get_version_hash_for_view(videoScene, view);
+    EXPECT_NE(hashAt200ms, hashAt0);
+
+    // 3. Sub-frame backward step within the current frame interval does not
+    // trigger a redundant backward seek and re-decode.
+    ver_scene_set_frame_time_us(videoScene, 199'000);
+    ver_scene_update(videoScene, false);
+    EXPECT_EQ(ver_scene_get_version_hash_for_view(videoScene, view),
+              hashAt200ms);
+
+    // 4. Backward seek across frame boundary to 50 ms seeks and catches up to
+    // the earlier target frame.
+    ver_scene_set_frame_time_us(videoScene, 50'000);
+    ver_scene_update(videoScene, false);
+    const uint64_t hashAt50ms =
+            ver_scene_get_version_hash_for_view(videoScene, view);
+    EXPECT_NE(hashAt50ms, hashAt200ms);
+
+    // Advancing to 60 ms stays within the same 33.3–66.7 ms frame interval,
+    // verifying that the backward seek caught up to the 50 ms frame rather
+    // than stopping at the keyframe at 0 us.
+    ver_scene_set_frame_time_us(videoScene, 60'000);
+    ver_scene_update(videoScene, false);
+    EXPECT_EQ(ver_scene_get_version_hash_for_view(videoScene, view),
+              hashAt50ms);
+
+    // 5. Seeking to/past the end of the video retains the final decoded frame
+    // at EOF.
+    ver_scene_set_frame_time_us(videoScene, 60'000'000);
+    ver_scene_update(videoScene, false);
+    const uint64_t hashAtEof =
+            ver_scene_get_version_hash_for_view(videoScene, view);
+    EXPECT_NE(hashAtEof, hashAt50ms);
+
+    // Subsequent updates past EOF reuse the retained final frame without
+    // re-decoding.
+    ver_scene_set_frame_time_us(videoScene, 65'000'000);
+    ver_scene_update(videoScene, false);
+    EXPECT_EQ(ver_scene_get_version_hash_for_view(videoScene, view), hashAtEof);
+
+    // 6. Seeking backward from EOF to 0 decodes the first frame rather than
+    // staying wedged on the EOF frame.
+    ver_scene_set_frame_time_us(videoScene, 0);
+    ver_scene_update(videoScene, false);
+    EXPECT_NE(ver_scene_get_version_hash_for_view(videoScene, view), hashAtEof);
+
+    ver_destroy_render_view(view);
+    ver_destroy_scene(videoScene);
+    ver_cleanup();
+}
+
 }  // namespace
