@@ -1335,8 +1335,8 @@ void MultiDisplay::onSave(base::Stream* stream) {
                 s->putBe32(pair.first);
                 s->putBe32(pair.second.pos_x);
                 s->putBe32(pair.second.pos_y);
-                s->putBe32(pair.second.width);
-                s->putBe32(pair.second.height);
+                s->putBe32(pair.second.originalWidth);
+                s->putBe32(pair.second.originalHeight);
                 s->putBe32(pair.second.dpi);
                 s->putBe32(pair.second.flag);
                 s->putBe32(pair.second.cb);
@@ -1385,6 +1385,9 @@ void MultiDisplay::onLoad(base::Stream* stream) {
         }
         mMultiDisplay.clear();
         mMultiDisplay = displaysOnLoad;
+        if (!isMultiDisplayWindow()) {
+            recomputeLayoutLocked();
+        }
         activeAfterLoad = getNumberActiveMultiDisplaysLocked() > 1;
         if (activeAfterLoad && isMultiDisplayWindow()) {
             for (auto const& c : mMultiDisplay) {

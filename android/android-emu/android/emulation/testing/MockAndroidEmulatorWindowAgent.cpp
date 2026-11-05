@@ -104,6 +104,13 @@ static const QAndroidEmulatorWindowAgent sQAndroidEmulatorWindowAgent = {
                 },
         .changeResizableDisplay =
                 [](int presetSize) { return false; },
+        .getLayout =
+                [](void) -> void* {
+                    if (android::MockAndroidEmulatorWindowAgent::mock) {
+                        return android::MockAndroidEmulatorWindowAgent::mock->getLayout();
+                    }
+                    return nullptr;
+                },
 };
 
 extern "C" const QAndroidEmulatorWindowAgent* const
