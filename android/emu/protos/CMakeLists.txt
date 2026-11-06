@@ -28,6 +28,7 @@ if(WINDOWS_MSVC_X86_64)
            verified_boot_config.proto
            xr_emulator_conn.proto
            lights_conn.proto
+    IMPORT_DIRS "${ANDROID_QEMU2_TOP_DIR}/../protobuf/src"
     OUT_VAR AEMU_PROTOS_SRC
     EXPORT_MACRO "AEMU_PROTOS")
   set_source_files_properties(
@@ -56,7 +57,8 @@ else()
            VehicleHalProto.proto
            verified_boot_config.proto
            xr_emulator_conn.proto
-           lights_conn.proto)
+           lights_conn.proto
+    IMPORT_DIRS "${ANDROID_QEMU2_TOP_DIR}/../protobuf/src")
 endif()
 target_link_libraries(android-emu-protos PRIVATE protobuf::libprotobuf)
 target_include_directories(android-emu-protos PUBLIC ${CMAKE_CURRENT_BINARY_DIR})
