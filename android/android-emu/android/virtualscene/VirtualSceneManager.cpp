@@ -33,6 +33,8 @@
 #include "host-common/hw-config.h"
 #include "host-common/opengles.h"
 
+#include <cmath>
+#include <cstring>
 #include <deque>
 #include <fstream>
 #include <string_view>
@@ -42,6 +44,7 @@
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 #include "android/physics/GlmHelpers.h"
+#include "ver/virtual_environment_renderer.h"
 
 using namespace android::base;
 
@@ -376,10 +379,27 @@ public:
     void notifyListeners(bool enabled) { fireEvent(enabled); }
 };
 
+class AnimationInfoPublisher : public android::base::EventNotificationSupport<
+                                       VirtualSceneAnimationInfo> {
+public:
+    void notifyListeners(const VirtualSceneAnimationInfo& info) {
+        fireEvent(info);
+    }
+};
+
 static AnimationStatePublisher sAnimationStateEventSupport;
+static AnimationInfoPublisher sAnimationInfoEventSupport;
+
+static bool isEnvironmentSceneName(const char* scene) {
+    return !scene || scene[0] == '\0' || std::strcmp(scene, "environment") == 0;
+}
 
 void* VirtualSceneManager::getAnimationStateEventListener() {
     return &sAnimationStateEventSupport;
+}
+
+void* VirtualSceneManager::getAnimationInfoEventListener() {
+    return &sAnimationInfoEventSupport;
 }
 
 void VirtualSceneManager::parseCmdline() {
@@ -553,7 +573,17 @@ void VirtualSceneManager::update() {
 
     ver_scene_update(mEnvironmentScene, updateTime);
 
+    std::optional<VirtualSceneAnimationInfo> animInfo;
+    if (updateTime &&
+        ver_scene_get_animation_length_us(mEnvironmentScene) > 0) {
+        animInfo = getAnimationInfoLocked();
+    }
+
     mLock.unlock();
+
+    if (animInfo.has_value()) {
+        sAnimationInfoEventSupport.notifyListeners(*animInfo);
+    }
 
     // Perform any requested updates, should be called outside of the lock as
     // any lock requiring operations should hold its own lock
@@ -682,22 +712,117 @@ void VirtualSceneManager::setPosterScale(const char* posterName, float scale) {
 }
 
 void VirtualSceneManager::setAnimationState(bool state) {
-    bool changed = false;
-    {
-        AutoLock lock(mLock);
-        if (sSettings->getAnimationState() != state) {
-            sSettings->setAnimationState(state);
-            changed = true;
-        }
-    }
-    if (changed) {
-        sAnimationStateEventSupport.notifyListeners(state);
-    }
+    VirtualSceneAnimationUpdate update = {};
+    update.hasState = true;
+    update.state = state ? VIRTUAL_SCENE_ANIMATION_STATE_PLAYING
+                         : VIRTUAL_SCENE_ANIMATION_STATE_PAUSED;
+    updateAnimationInfo("environment", &update);
 }
 
 bool VirtualSceneManager::getAnimationState() {
     AutoLock lock(mLock);
     return sSettings->getAnimationState();
+}
+
+static bool animationInfoEquals(const VirtualSceneAnimationInfo& a,
+                                const VirtualSceneAnimationInfo& b) {
+    return a.state == b.state && a.playbackSpeed == b.playbackSpeed &&
+           a.playbackPositionUs == b.playbackPositionUs &&
+           a.durationUs == b.durationUs;
+}
+
+VirtualSceneAnimationInfo VirtualSceneManager::getAnimationInfoLocked() {
+    VirtualSceneAnimationInfo info = {};
+    info.scene = "environment";
+    uint64_t durationUs =
+            mEnvironmentScene
+                    ? ver_scene_get_animation_length_us(mEnvironmentScene)
+                    : 0;
+    if (durationUs == 0) {
+        info.state = VIRTUAL_SCENE_ANIMATION_STATE_UNKNOWN;
+        return info;
+    }
+    info.state = sSettings->getAnimationState()
+                         ? VIRTUAL_SCENE_ANIMATION_STATE_PLAYING
+                         : VIRTUAL_SCENE_ANIMATION_STATE_PAUSED;
+    info.playbackSpeed = ver_scene_get_playback_speed(mEnvironmentScene);
+    info.playbackPositionUs = ver_scene_get_frame_time_us(mEnvironmentScene);
+    info.durationUs = durationUs;
+    return info;
+}
+
+bool VirtualSceneManager::getAnimationInfo(const char* scene,
+                                           VirtualSceneAnimationInfo* outInfo) {
+    if (!outInfo || !isEnvironmentSceneName(scene)) {
+        return false;
+    }
+    AutoLock lock(mLock);
+    *outInfo = getAnimationInfoLocked();
+    return true;
+}
+
+static bool isValidAnimationUpdate(const VirtualSceneAnimationUpdate& update) {
+    if (update.hasState &&
+        update.state != VIRTUAL_SCENE_ANIMATION_STATE_PAUSED &&
+        update.state != VIRTUAL_SCENE_ANIMATION_STATE_PLAYING) {
+        return false;
+    }
+    if (update.hasPlaybackSpeed && !std::isfinite(update.playbackSpeed)) {
+        return false;
+    }
+    return true;
+}
+
+void VirtualSceneManager::applyAnimationUpdateLocked(
+        VerSceneHandle scene,
+        const VirtualSceneAnimationUpdate& update) {
+    if (update.hasState) {
+        sSettings->setAnimationState(update.state ==
+                                     VIRTUAL_SCENE_ANIMATION_STATE_PLAYING);
+    }
+    if (update.hasPlaybackSpeed && scene != VER_INVALID_HANDLE) {
+        ver_scene_set_playback_speed(scene, update.playbackSpeed);
+    }
+    if (update.hasPlaybackPositionUs && scene != VER_INVALID_HANDLE) {
+        const uint64_t durationUs = ver_scene_get_animation_length_us(scene);
+        const uint64_t posUs =
+                (durationUs > 0 && update.playbackPositionUs > durationUs)
+                        ? durationUs
+                        : update.playbackPositionUs;
+        if (ver_scene_get_frame_time_us(scene) != posUs) {
+            ver_scene_set_frame_time_us(scene, posUs);
+        }
+    }
+}
+
+bool VirtualSceneManager::updateAnimationInfo(
+        const char* scene,
+        const VirtualSceneAnimationUpdate* update) {
+    if (!update || !isEnvironmentSceneName(scene) ||
+        !isValidAnimationUpdate(*update)) {
+        return false;
+    }
+
+    bool prevPlaying = false;
+    bool nextPlaying = false;
+    VirtualSceneAnimationInfo prevInfo = {};
+    VirtualSceneAnimationInfo nextInfo = {};
+    {
+        AutoLock lock(mLock);
+        prevPlaying = sSettings->getAnimationState();
+        prevInfo = getAnimationInfoLocked();
+        applyAnimationUpdateLocked(mEnvironmentScene, *update);
+        nextPlaying = sSettings->getAnimationState();
+        nextInfo = getAnimationInfoLocked();
+    }
+
+    if (nextPlaying != prevPlaying) {
+        sAnimationStateEventSupport.notifyListeners(nextPlaying);
+    }
+    if (!animationInfoEquals(nextInfo, prevInfo)) {
+        sAnimationInfoEventSupport.notifyListeners(nextInfo);
+    }
+    return true;
 }
 
 bool VirtualSceneManager::addSceneUser() {
@@ -806,76 +931,102 @@ bool VirtualSceneManager::modeSupportsCameraTranslation() {
     return modeSupportsCameraTranslation(getSceneMode());
 }
 
-bool VirtualSceneManager::reloadScene(const VerSceneConfig& config) {
-    bool shouldNotifyAnimation = false;
+bool VirtualSceneManager::reloadScene(
+        const VerSceneConfig& config,
+        const VirtualSceneAnimationUpdate* initialAnimation) {
+    bool prevPlaying = false;
+    bool nextPlaying = false;
+    VirtualSceneAnimationInfo prevInfo = {};
+    VirtualSceneAnimationInfo nextInfo = {};
     {
         AutoLock lock(mLock);
+        prevPlaying = sSettings->getAnimationState();
+        prevInfo = getAnimationInfoLocked();
 
         // Only reload if the config has changed or its contents are dynamic
         const VerSceneConfig* existingConfig =
                 ver_scene_get_config(mEnvironmentScene);
-        if (!VerSceneConfig::modeHasDynamicContents(config.mSceneMode)) {
-            if (mEnvironmentScene && existingConfig &&
-                *existingConfig == config) {
+        const bool isUnchangedConfig =
+                !VerSceneConfig::modeHasDynamicContents(config.mSceneMode) &&
+                mEnvironmentScene && existingConfig &&
+                *existingConfig == config;
+
+        if (isUnchangedConfig) {
+            if (!initialAnimation) {
                 D("%s: no changes to the scene config.", __func__);
                 return true;
             }
-        }
-
-        D("%s: Reloading with mode:%s, argument:%s", __func__,
-          VerSceneConfig::modeToString(config.mSceneMode),
-          config.mArgument.c_str());
-
-        // Create a new scene and check if there were any errors
-        auto scene = ver_create_scene(config);
-        if (!scene) {
-            E("VirtualSceneManager scene failed to reload!");
-            return false;
-        }
-
-        // When we set a scene that animates, toggle animation on.
-        // Otherwise, a nonplaying video may cause confusion.
-        // In the future we may want to revisit this based on UI
-        // decisions.
-        if (config.modeSupportsAnimations(config.mSceneMode)) {
-            if (!sSettings->getAnimationState()) {
-                sSettings->setAnimationState(true);
-                shouldNotifyAnimation = true;
+            const uint64_t prevPosUs =
+                    ver_scene_get_frame_time_us(mEnvironmentScene);
+            applyAnimationUpdateLocked(mEnvironmentScene, *initialAnimation);
+            if (mNumUsers > 0 &&
+                ver_scene_get_frame_time_us(mEnvironmentScene) != prevPosUs) {
+                ver_scene_update(mEnvironmentScene, false);
             }
+        } else {
+            D("%s: Reloading with mode:%s, argument:%s", __func__,
+              VerSceneConfig::modeToString(config.mSceneMode),
+              config.mArgument.c_str());
+
+            // Create a new scene and check if there were any errors
+            auto scene = ver_create_scene(config);
+            if (!scene) {
+                E("VirtualSceneManager scene failed to reload!");
+                return false;
+            }
+
+            if (initialAnimation) {
+                applyAnimationUpdateLocked(scene, *initialAnimation);
+            }
+
+            // When we set a scene that animates without an explicit initial
+            // animation state, toggle animation on. Otherwise, a nonplaying
+            // video may cause confusion. In the future we may want to revisit
+            // this based on UI decisions.
+            if (!(initialAnimation && initialAnimation->hasState) &&
+                config.modeSupportsAnimations(config.mSceneMode)) {
+                sSettings->setAnimationState(true);
+            }
+
+            // Replace the scene, note that this is safe because we don't expose
+            // the scene to the outside users and all operations are done
+            // in-sync through VirtualSceneManager interface
+            // We destroy the old scene resources before loading the new one to
+            // avoid resource exhaustion. Multiple webcams running through the
+            // same hub could overwhelm the USB interface, leading to errors
+            ver_destroy_scene(mEnvironmentScene);
+            mEnvironmentScene = VER_INVALID_HANDLE;
+
+            // Attempting to load another webcam without unloading the other
+            // may run into USB resource exhaustion
+
+            // If we're currently running, we need to load resources and update
+            // scene controls based on the new scene mode
+            bool shouldEnableSceneControls = false;
+            if (mNumUsers > 0) {
+                ver_scene_load_user_resources(scene, []() {});
+                ver_scene_update(scene, false);
+
+                shouldEnableSceneControls =
+                        VerSceneConfig::modeSupportsSceneControls(
+                                config.mSceneMode);
+            }
+
+            mEnvironmentScene = scene;
+
+            onSceneControlsChanged(shouldEnableSceneControls);
+
+            D("%s: finished", __func__);
         }
 
-        // Replace the scene, note that this is safe because we don't expose the
-        // scene to the outside users and all operations are done in-sync
-        // through VirtualSceneManager interface
-        // We destroy the old scene resources before loading the new one to
-        // avoid resource exhaustion. Multiple webcams running through the
-        // same hub could overwhelm the USB interface, leading to errors
-        ver_destroy_scene(mEnvironmentScene);
-        mEnvironmentScene = VER_INVALID_HANDLE;
-
-        // Attempting to load another webcam without unloading the other
-        // may run into USB resource exhaustion
-
-        // If we're currently running, we need to load resources and update
-        // scene controls based on the new scene mode
-        bool shouldEnableSceneControls = false;
-        if (mNumUsers > 0) {
-            ver_scene_load_user_resources(scene, []() {});
-            ver_scene_update(scene, false);
-
-            shouldEnableSceneControls =
-                    VerSceneConfig::modeSupportsSceneControls(
-                            config.mSceneMode);
-        }
-
-        mEnvironmentScene = scene;
-
-        onSceneControlsChanged(shouldEnableSceneControls);
-
-        D("%s: finished", __func__);
+        nextPlaying = sSettings->getAnimationState();
+        nextInfo = getAnimationInfoLocked();
     }
-    if (shouldNotifyAnimation) {
-        sAnimationStateEventSupport.notifyListeners(true);
+    if (nextPlaying != prevPlaying) {
+        sAnimationStateEventSupport.notifyListeners(nextPlaying);
+    }
+    if (!animationInfoEquals(nextInfo, prevInfo)) {
+        sAnimationInfoEventSupport.notifyListeners(nextInfo);
     }
 
     return true;
@@ -893,6 +1044,16 @@ void VirtualSceneManager::onSceneControlsChanged(bool enableSceneControls) {
 }
 
 bool VirtualSceneManager::reloadEnvironment(const char* environmentData) {
+    return reloadEnvironmentWithAnimationState(environmentData, nullptr);
+}
+
+bool VirtualSceneManager::reloadEnvironmentWithAnimationState(
+        const char* environmentData,
+        const VirtualSceneAnimationUpdate* initialAnimation) {
+    if (initialAnimation && !isValidAnimationUpdate(*initialAnimation)) {
+        return false;
+    }
+
     if (!getConsoleAgents() || !getConsoleAgents()->settings ||
         !getConsoleAgents()->settings->avdInfo()) {
         derror("%s: invalid state!", __func__);
@@ -923,7 +1084,7 @@ bool VirtualSceneManager::reloadEnvironment(const char* environmentData) {
     }
 
     // Reload virtual scene
-    if (!reloadScene(sceneConfig)) {
+    if (!reloadScene(sceneConfig, initialAnimation)) {
         USER_MESSAGE(ERROR) << "Cannot reload environment scene: '"
                             << sceneConfig.mArgument << "'";
         return false;
