@@ -27,6 +27,7 @@
 #include "android/console.h"
 #include "android/gps.h"
 #include "android/skin/winsys.h"
+#include "android/snapshot/Snapshotter.h"
 #include "android/utils/debug.h"
 #include "host-common/FeatureControl.h"
 #include "host-common/hw-config-helper.h"
@@ -264,6 +265,7 @@ private:
 };
 
 static LazyInstance<Settings> sSettings = LAZY_INSTANCE_INIT;
+static bool sSnapshotting = false;
 
 VirtualSceneManager::EnvironmentConfig
 VirtualSceneManager::getEnvironmentConfig(const AvdInfo* avdInfo,
@@ -507,6 +509,14 @@ bool VirtualSceneManager::initialize(bool initBackgroundService,
 
     lock.unlock();
 
+    /* While taking or loading a snapshot, pause timestamp progression */
+    using snapshot::Snapshotter;
+    Snapshotter::get().addOperationCallback(
+            [](Snapshotter::Operation op, Snapshotter::Stage stage) {
+                AutoLock lock(mLock);
+                sSnapshotting = (stage == Snapshotter::Stage::Start);
+            });
+
     if (initBackgroundService) {
         int displayWidth, displayHeight;
         androidHwConfig_getScreenDimensions(hwCfg, &displayWidth,
@@ -561,9 +571,11 @@ void VirtualSceneManager::update() {
     // Settings::AnimationState is mainly used for TV animation in default
     // virtualscene and animation is controlled by renderTime in shaders. Always
     // update the scene and timer in other modes.
+    // Don't update when loading or saving a snapshot
     bool updateTime = true;
     if (VerSceneConfig::modeSupportsAnimations(
-                ver_scene_get_mode(mEnvironmentScene))) {
+                ver_scene_get_mode(mEnvironmentScene)) &&
+        !sSnapshotting) {
         // Use virtualscene settings for animation control
         updateTime = sSettings->getAnimationState();
     } else {
