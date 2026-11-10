@@ -18,8 +18,10 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstring>
 #include <fstream>
+#include <limits>
 #include <memory>
 
 // TODO(virtualscene): provide gps settings via VirtualSceneManager and
@@ -405,7 +407,7 @@ bool Scene::initialize() {
         mOverlayObject->mDataRGBA = {0x00, 0x00, 0x00, 0xFF};
     }
 
-    mStartTimeUs = System::get()->getUnixTimeUs();
+    mLastUpdateTimeUs = System::get()->getUnixTimeUs();
     mFrameTimeUs = 0;
 
     mObjectsVersion++;
@@ -573,18 +575,47 @@ void Scene::update(bool updateTime) {
         poster.second.sceneObject->update();
     }
 
+    // TODO(virtualscene): use ThreadLooper::nowNs(ClockType::kVirtual) ?
+    const uint64_t nowUs = System::get()->getUnixTimeUs();
+    const uint64_t elapsedUs =
+            (nowUs > mLastUpdateTimeUs) ? (nowUs - mLastUpdateTimeUs) : 0;
+    mLastUpdateTimeUs = nowUs;
+
     if (updateTime) {
-        // TODO(virtualscene): use ThreadLooper::nowNs(ClockType::kVirtual) ?
-        mFrameTimeUs = System::get()->getUnixTimeUs() - mStartTimeUs;
-        if (mRawImageSource) {
-            int64_t animationLength = mRawImageSource->GetAnimationLengthUs();
-            if (animationLength > 0 && mFrameTimeUs > animationLength) {
-                mFrameTimeUs %= mRawImageSource->GetAnimationLengthUs();
+        const double scaledElapsedUs =
+                static_cast<double>(elapsedUs) *
+                static_cast<double>(mPlaybackSpeed.value_or(1.0f));
+        int64_t deltaUs = 0;
+        if (scaledElapsedUs >= 0x1p63) {
+            deltaUs = std::numeric_limits<int64_t>::max();
+        } else if (scaledElapsedUs <= -0x1p63) {
+            deltaUs = -std::numeric_limits<int64_t>::max();
+        } else {
+            deltaUs = static_cast<int64_t>(scaledElapsedUs);
+        }
+
+        if (deltaUs != 0) {
+            const int64_t animationLength =
+                    mRawImageSource ? mRawImageSource->GetAnimationLengthUs()
+                                    : 0;
+            if (animationLength > 0) {
+                const uint64_t len = static_cast<uint64_t>(animationLength);
+                int64_t step = deltaUs % animationLength;
+                if (step < 0) {
+                    step += animationLength;
+                }
+                mFrameTimeUs =
+                        ((mFrameTimeUs % len) + static_cast<uint64_t>(step)) %
+                        len;
+            } else if (deltaUs > 0) {
+                mFrameTimeUs += static_cast<uint64_t>(deltaUs);
+            } else {
+                const uint64_t rewindUs = static_cast<uint64_t>(-deltaUs);
+                mFrameTimeUs = (mFrameTimeUs > rewindUs)
+                                       ? (mFrameTimeUs - rewindUs)
+                                       : 0;
             }
         }
-    } else {
-        // While paused, move our start time so we resume with the same value;
-        mStartTimeUs = System::get()->getUnixTimeUs() - mFrameTimeUs;
     }
 
     float timeSec = static_cast<float>(mFrameTimeUs) / 1000000.0f;
@@ -649,7 +680,19 @@ void Scene::update(bool updateTime) {
 
 void Scene::setFrameTimeUs(uint64_t timeUs) {
     mFrameTimeUs = timeUs;
-    mStartTimeUs = System::get()->getUnixTimeUs() - mFrameTimeUs;
+    mLastUpdateTimeUs = System::get()->getUnixTimeUs();
+}
+
+uint64_t Scene::getAnimationLengthUs() const {
+    if (mRawImageSource) {
+        int64_t length = mRawImageSource->GetAnimationLengthUs();
+        return length > 0 ? static_cast<uint64_t>(length) : 0;
+    }
+    return 0;
+}
+
+void Scene::setPlaybackSpeed(float speed) {
+    mPlaybackSpeed = (speed == 0.0f) ? 0.0f : speed;
 }
 
 uint64_t Scene::getVersionHashForView(
@@ -785,6 +828,8 @@ void Scene::loadUserResources() {
         // the high end of what virtualscene reports support for.
         mRawImageSource->Start(VerImageFormat::RGBA8, 1280, 720);
     }
+
+    mLastUpdateTimeUs = System::get()->getUnixTimeUs();
 }
 
 void Scene::unloadUserResources() {

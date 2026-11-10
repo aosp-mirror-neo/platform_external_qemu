@@ -25,10 +25,11 @@
 
 #include "OpenGLESDispatch/OpenGLDispatchLoader.h"
 #include "Renderer.h"
+#include "TestUtils.h"
 #include "aemu/base/Debug.h"
 #include "aemu/base/files/PathUtils.h"
 #include "android/base/system/System.h"
-#include "TestUtils.h"
+#include "android/base/testing/TestSystem.h"
 
 using namespace android::base;
 using namespace android::ver;
@@ -438,6 +439,101 @@ TEST(SceneVideoSeekTest, CatchUpAndBackwardSeek) {
 
     ver_destroy_render_view(view);
     ver_destroy_scene(videoScene);
+    ver_cleanup();
+}
+
+TEST(ScenePlaybackSpeedTest, VariableAndNegativePlaybackSpeed) {
+    setupTestLibraryPaths();
+    std::vector<std::filesystem::path> resourcePaths = {
+            PathUtils::join(System::get()->getProgramDirectory(), "resources"),
+            System::get()->getProgramDirectory()};
+    std::filesystem::path vulkanDir = PathUtils::join(
+            System::get()->getProgramDirectory(), "lib64", "vulkan");
+
+    ASSERT_TRUE(ver_initialize(
+            resourcePaths, (const void*)LazyLoadedEGLDispatch::get(),
+            (const void*)LazyLoadedGLESv2Dispatch::get(), vulkanDir));
+
+    // 1. Scene without finite duration: forward, fractional negative, zero,
+    // and clamp at 0 on reverse.
+    {
+        VerSceneConfig colorCfg(VerSceneConfig::Mode::Color, "#112233");
+        VerSceneHandle colorScene = ver_create_scene(colorCfg);
+        ASSERT_NE(colorScene, (VerSceneHandle)VER_INVALID_HANDLE);
+        ver_scene_load_user_resources(colorScene, []() {});
+        EXPECT_EQ(ver_scene_get_animation_length_us(colorScene), 0u);
+        EXPECT_FLOAT_EQ(ver_scene_get_playback_speed(colorScene), 1.0f);
+
+        TestSystem testSys("", System::kProgramBitness);
+        testSys.setUnixTimeUs(1'000'000);
+        ver_scene_set_frame_time_us(colorScene, 100'000);
+
+        // +2.0x over 50 ms -> +100 ms (200,000 us)
+        ver_scene_set_playback_speed(colorScene, 2.0f);
+        EXPECT_FLOAT_EQ(ver_scene_get_playback_speed(colorScene), 2.0f);
+        testSys.setUnixTimeUs(1'050'000);
+        ver_scene_update(colorScene, true);
+        EXPECT_EQ(ver_scene_get_frame_time_us(colorScene), 200'000u);
+
+        // -1.5x over two 33,333 us ticks -> -49,999 us per tick
+        ver_scene_set_playback_speed(colorScene, -1.5f);
+        EXPECT_FLOAT_EQ(ver_scene_get_playback_speed(colorScene), -1.5f);
+        testSys.setUnixTimeUs(1'083'333);
+        ver_scene_update(colorScene, true);
+        EXPECT_EQ(ver_scene_get_frame_time_us(colorScene), 150'001u);
+
+        testSys.setUnixTimeUs(1'116'666);
+        ver_scene_update(colorScene, true);
+        EXPECT_EQ(ver_scene_get_frame_time_us(colorScene), 100'002u);
+
+        // 0.0x leaves frame time unchanged (and normalizes -0.0f to 0.0f)
+        ver_scene_set_playback_speed(colorScene, -0.0f);
+        EXPECT_FLOAT_EQ(ver_scene_get_playback_speed(colorScene), 0.0f);
+        testSys.setUnixTimeUs(1'200'000);
+        ver_scene_update(colorScene, true);
+        EXPECT_EQ(ver_scene_get_frame_time_us(colorScene), 100'002u);
+
+        // Rewinding past 0 saturates at 0 without unsigned underflow
+        ver_scene_set_playback_speed(colorScene, -1.0f);
+        testSys.setUnixTimeUs(1'500'000);
+        ver_scene_update(colorScene, true);
+        EXPECT_EQ(ver_scene_get_frame_time_us(colorScene), 0u);
+
+        ver_destroy_scene(colorScene);
+    }
+
+    // 2. Finite-duration video scene: reverse playback wraps modulo duration.
+    {
+        VerSceneConfig videoCfg(VerSceneConfig::Mode::VideoFile,
+                                VerSceneConfig::defaultArgumentForMode(
+                                        VerSceneConfig::Mode::VideoFile));
+        VerSceneHandle videoScene = ver_create_scene(videoCfg);
+        ASSERT_NE(videoScene, (VerSceneHandle)VER_INVALID_HANDLE);
+        ver_scene_load_user_resources(videoScene, []() {});
+        const uint64_t durationUs =
+                ver_scene_get_animation_length_us(videoScene);
+        ASSERT_GT(durationUs, 500'000u);
+
+        TestSystem testSys("", System::kProgramBitness);
+        testSys.setUnixTimeUs(2'000'000);
+        ver_scene_set_frame_time_us(videoScene, 50'000);
+
+        // Rewind 100 ms from 50 ms -> wraps to (duration - 50 ms)
+        ver_scene_set_playback_speed(videoScene, -1.0f);
+        testSys.setUnixTimeUs(2'100'000);
+        ver_scene_update(videoScene, true);
+        EXPECT_EQ(ver_scene_get_frame_time_us(videoScene),
+                  durationUs - 50'000u);
+
+        // Advance 100 ms forward -> wraps back to 50 ms
+        ver_scene_set_playback_speed(videoScene, 1.0f);
+        testSys.setUnixTimeUs(2'200'000);
+        ver_scene_update(videoScene, true);
+        EXPECT_EQ(ver_scene_get_frame_time_us(videoScene), 50'000u);
+
+        ver_destroy_scene(videoScene);
+    }
+
     ver_cleanup();
 }
 

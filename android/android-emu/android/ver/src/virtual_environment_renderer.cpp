@@ -393,6 +393,23 @@ void ver_scene_set_frame_time_us(VerSceneHandle scene, uint64_t timeUs) {
     }
 }
 
+uint64_t ver_scene_get_animation_length_us(VerSceneHandle scene) {
+    auto* scenePtr = reinterpret_cast<Scene*>(scene);
+    return scenePtr ? scenePtr->getAnimationLengthUs() : 0;
+}
+
+float ver_scene_get_playback_speed(VerSceneHandle scene) {
+    auto* scenePtr = reinterpret_cast<Scene*>(scene);
+    return scenePtr ? scenePtr->getPlaybackSpeed() : 1.0f;
+}
+
+void ver_scene_set_playback_speed(VerSceneHandle scene, float speed) {
+    auto* scenePtr = reinterpret_cast<Scene*>(scene);
+    if (scenePtr) {
+        scenePtr->setPlaybackSpeed(speed);
+    }
+}
+
 bool ver_scene_get_bounding_box(VerSceneHandle scene,
                                 float* outMinX,
                                 float* outMinY,
