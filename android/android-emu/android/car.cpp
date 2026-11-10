@@ -23,6 +23,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <vector>
 
 #define D(...) VERBOSE_PRINT(car, __VA_ARGS__)
 
@@ -41,11 +42,13 @@ struct CarDataCallback {
 
 // All fields of HwCar (_car) are synchronized under VmLock (BQL).
 // Lock ordering: VmLock (BQL) -> g_qemud_client_global_lock (inside QEMUD).
+// callbacks is heap-allocated and intentionally leaked so static HwCar _car[1]
+// remains trivially destructible during process exit.
 struct HwCar {
     QemudService* service;
     QemudClient* client;  // represents the Vehicle Hal on guest side
-    CarDataCallback
-            callback;  // the callback to invoke when Vehicle Hal sends data.
+    std::vector<CarDataCallback>*
+            callbacks;  // callbacks to invoke when Vehicle Hal sends data.
 };
 static HwCar _car[1] = {};
 
@@ -56,8 +59,13 @@ static void _hwCarClient_recv(void* opaque,
     T("%s: msg length %d", __func__, msglen);
     HwCar* hwCar = (HwCar*)opaque;
 
-    if (hwCar->callback.func != nullptr) {
-        hwCar->callback.func((char*)msg, msglen, hwCar->callback.context);
+    if (hwCar->callbacks != nullptr) {
+        const auto callbacks_copy = *hwCar->callbacks;
+        for (const auto& cb : callbacks_copy) {
+            if (cb.func != nullptr) {
+                cb.func((char*)msg, msglen, cb.context);
+            }
+        }
     }
 }
 
@@ -91,7 +99,6 @@ void android_car_init(void) {
     HwCar* car = _car;
     if (car->service == nullptr) {
         // Car service have nothing to save and load
-        // The callback won't change
         car->service = qemud_service_register("car", 0, car, _hwCar_connect,
                                               NULL, NULL);
         D("%s: car qemud service initialized", __func__);
@@ -100,20 +107,42 @@ void android_car_init(void) {
     }
 }
 
-void set_car_call_back(car_callback_t func, void* context) {
+void register_car_callback(car_callback_t callback, void* context) {
     android::RecursiveScopedVmLockIfInstance vmlock;
     HwCar* car = _car;
-    if (func == nullptr || context == nullptr) {
-        D("%s: callback is invalid", __func__);
+    if (callback == nullptr || context == nullptr) {
+        D("%s: callback or context is invalid", __func__);
         return;
     }
-    if (car->callback.func != nullptr) {
-        // this shouldn't really happen as this function is only
-        // called once during qemu initialization
-        D("%s: callback has been set before, overwrite it for now", __func__);
+    if (car->callbacks == nullptr) {
+        car->callbacks = new std::vector<CarDataCallback>();
     }
-    car->callback.func = func;
-    car->callback.context = context;
+    // Each listener subsystem (CarDataPage, CarImpl) uses a distinct static
+    // callback function pointer. Keying deduplication on |callback| and
+    // updating |context| in place prevents dangling duplicate entries if a
+    // listener instance is re-created without explicitly unregistering first.
+    for (auto& cb : *car->callbacks) {
+        if (cb.func == callback) {
+            cb.context = context;
+            return;
+        }
+    }
+    car->callbacks->push_back({callback, context});
+}
+
+void unregister_car_callback(car_callback_t callback, void* context) {
+    android::RecursiveScopedVmLockIfInstance vmlock;
+    HwCar* car = _car;
+    if (callback == nullptr || car->callbacks == nullptr) {
+        return;
+    }
+    for (auto it = car->callbacks->begin(); it != car->callbacks->end(); ++it) {
+        if (it->func == callback &&
+            (context == nullptr || it->context == context)) {
+            car->callbacks->erase(it);
+            return;
+        }
+    }
 }
 
 void android_send_car_data(const char* msg, int msgLen) {
