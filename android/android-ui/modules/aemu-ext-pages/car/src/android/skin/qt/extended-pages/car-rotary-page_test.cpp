@@ -25,8 +25,16 @@
 #include <thread>
 #include <vector>
 
+#include "android/base/testing/TestLooper.h"
 #include "android/emulation/control/adb/AdbInterface.h"
+#include "android/emulation/control/car_data_agent.h"
 #include "android/skin/qt/stylesheet.h"
+#include "android/utils/looper.h"
+
+#undef ERROR
+#undef ERROR_INVALID_OPERATION
+#include "VehicleHalProto.pb.h"
+#include "android/skin/qt/extended-pages/car-data-emulation/vehicle_constants_generated.h"
 
 using android::base::System;
 using android::emulation::AdbCommand;
@@ -53,8 +61,6 @@ namespace {
 
 constexpr char kServiceCheck[] =
         "ps -A | grep \"com.android.car.rotary\" | awk '{print $9}'";
-constexpr char kUpKey[] = "cmd car_service inject-key 280";
-constexpr char kClockwise[] = "cmd car_service inject-rotary -c true";
 
 // Behaves like AdbThroughExe: cancel() only sets a flag.
 class FakeAdbCommand : public AdbCommand {
@@ -131,8 +137,22 @@ protected:
             new QApplication(argc, argv);
         }
 
+        mLooper = std::make_unique<android::base::TestLooper>();
+        android_registerMainLooper(reinterpret_cast<::Looper*>(
+                static_cast<android::base::Looper*>(mLooper.get())));
+
+        mCapturedMessages.clear();
+        sCapturedMessages = &mCapturedMessages;
+        mCarDataAgent.setCarCallback = nullptr;
+        mCarDataAgent.sendCarData = [](const char* msg, int len) {
+            emulator::EmulatorMessage parsed;
+            ASSERT_TRUE(parsed.ParseFromArray(msg, len));
+            sCapturedMessages->push_back(std::move(parsed));
+        };
+
         mPage = std::make_unique<CarRotaryPage>();
         mPage->setAdbInterface(&mAdb);
+        mPage->setCarDataAgent(&mCarDataAgent);
         mPage->mBootCompletedCallback = [this]() { return mBootCompleted; };
         mWarningLabel = mPage->findChild<QLabel*>("carrotary_warningMessage");
         ASSERT_NE(mWarningLabel, nullptr);
@@ -141,6 +161,13 @@ protected:
     void TearDown() override {
         mPage.reset();
         QCoreApplication::processEvents();
+        android_registerMainLooper(nullptr);
+        mLooper.reset();
+        sCapturedMessages = nullptr;
+    }
+
+    void pumpLooper() {
+        mLooper->runOneIterationWithDeadlineMs(mLooper->nowMs() + 10);
     }
 
     void checkService() { mPage->checkRotaryControllerService(); }
@@ -154,10 +181,18 @@ protected:
     }
 
     MockAdbInterface mAdb;
+    QCarDataAgent mCarDataAgent{};
+    std::vector<emulator::EmulatorMessage> mCapturedMessages;
+    std::unique_ptr<android::base::TestLooper> mLooper;
     std::unique_ptr<CarRotaryPage> mPage;
     QLabel* mWarningLabel = nullptr;
     bool mBootCompleted = true;
+
+    static std::vector<emulator::EmulatorMessage>* sCapturedMessages;
 };
+
+std::vector<emulator::EmulatorMessage>* CarRotaryPageTest::sCapturedMessages =
+        nullptr;
 
 TEST_F(CarRotaryPageTest, DoesNotQueryServiceBeforeBootCompleted) {
     mBootCompleted = false;
@@ -237,33 +272,22 @@ TEST_F(CarRotaryPageTest, SkipsServiceCheckUntilPreviousOneIsHandled) {
 TEST_F(CarRotaryPageTest,
        DestroyingPageCancelsCommandsAndIgnoresLateCallbacks) {
     AdbInterface::ResultCallback checkCallback;
-    AdbInterface::ResultCallback upCallback;
     auto checkCommand = std::make_shared<FakeAdbCommand>();
-    auto upCommand = std::make_shared<FakeAdbCommand>();
     EXPECT_CALL(mAdb,
                 runAdbCommand(ElementsAre("shell", kServiceCheck), _, _, true))
             .WillOnce(captureCallback(&checkCallback, checkCommand));
-    EXPECT_CALL(mAdb, runAdbCommand(ElementsAre("shell", kUpKey, "-a down"), _,
-                                    _, true))
-            .WillOnce(captureCallback(&upCallback, upCommand));
 
     checkService();
-    QPushButton* upButton = button("carrotary_upButton");
-    ASSERT_NE(upButton, nullptr);
-    QMetaObject::invokeMethod(upButton, "pressed");
     ASSERT_TRUE(static_cast<bool>(checkCallback));
-    ASSERT_TRUE(static_cast<bool>(upCallback));
 
-    // Destroy the page while both commands are still running (b/574217516).
+    // Destroy the page while the check command is still running (b/574217516).
     mPage.reset();
     EXPECT_TRUE(checkCommand->wasCancelled());
-    EXPECT_TRUE(upCommand->wasCancelled());
 
     // cancel() doesn't guarantee that the callback won't run, so late callbacks
     // must not touch the destroyed page (ASan catches it if they do).
     completeOnAdbThread(checkCallback, checkCommand, 0,
                         "com.android.car.rotary\n");
-    completeOnAdbThread(upCallback, upCommand, 0, "");
     QCoreApplication::processEvents();
 }
 
@@ -283,39 +307,7 @@ TEST_F(CarRotaryPageTest, DestroyingPageBeforeQueuedUpdateRunsIsSafe) {
     QCoreApplication::processEvents();
 }
 
-TEST_F(CarRotaryPageTest, FinishedCommandDoesNotDropOtherPendingCommand) {
-    AdbInterface::ResultCallback downCallback;
-    AdbInterface::ResultCallback upCallback;
-    auto downCommand = std::make_shared<FakeAdbCommand>();
-    auto upCommand = std::make_shared<FakeAdbCommand>();
-    EXPECT_CALL(mAdb, runAdbCommand(ElementsAre("shell", kUpKey, "-a down"), _,
-                                    _, true))
-            .WillOnce(captureCallback(&downCallback, downCommand));
-    EXPECT_CALL(mAdb, runAdbCommand(ElementsAre("shell", kUpKey, "-a up"), _, _,
-                                    true))
-            .WillOnce(captureCallback(&upCallback, upCommand));
-
-    QPushButton* upButton = button("carrotary_upButton");
-    ASSERT_NE(upButton, nullptr);
-    QMetaObject::invokeMethod(upButton, "pressed");
-    QMetaObject::invokeMethod(upButton, "released");
-
-    // "-a down" finishes while "-a up" is still running.
-    completeOnAdbThread(downCallback, downCommand, 0, "");
-    QCoreApplication::processEvents();
-
-    mPage.reset();
-    EXPECT_FALSE(downCommand->wasCancelled());
-    EXPECT_TRUE(upCommand->wasCancelled());
-}
-
 TEST_F(CarRotaryPageTest, LongPressTickSendsOneCommandAfterRepeatedPresses) {
-    // First release, one long-press tick, second release.
-    EXPECT_CALL(mAdb,
-                runAdbCommand(ElementsAre("shell", kClockwise), _, _, true))
-            .Times(3)
-            .WillRepeatedly(Return(std::make_shared<FakeAdbCommand>()));
-
     QPushButton* clockwise = button("carrotary_clockwiseButton");
     ASSERT_NE(clockwise, nullptr);
     QMetaObject::invokeMethod(clockwise, "pressed");
@@ -323,4 +315,108 @@ TEST_F(CarRotaryPageTest, LongPressTickSendsOneCommandAfterRepeatedPresses) {
     QMetaObject::invokeMethod(clockwise, "pressed");
     fireLongPressTimer();
     QMetaObject::invokeMethod(clockwise, "released");
+    pumpLooper();
+
+    // First release, one long-press tick, second release.
+    EXPECT_EQ(mCapturedMessages.size(), 3u);
+}
+
+TEST_F(CarRotaryPageTest, CarDataAgentSendsKeyAndRotaryVhalMessages) {
+    EXPECT_CALL(mAdb, runAdbCommand(_, _, _, _)).Times(0);
+
+    constexpr int32_t kHwKeyInputProp =
+            static_cast<int32_t>(emulator::VehicleProperty::HW_KEY_INPUT);
+    constexpr int32_t kHwRotaryInputProp =
+            static_cast<int32_t>(emulator::VehicleProperty::HW_ROTARY_INPUT);
+    constexpr int32_t kActionDown = static_cast<int32_t>(
+            emulator::VehicleHwKeyInputAction::ACTION_DOWN);
+    constexpr int32_t kActionUp =
+            static_cast<int32_t>(emulator::VehicleHwKeyInputAction::ACTION_UP);
+    constexpr int32_t kSystemNav = static_cast<int32_t>(
+            emulator::RotaryInputType::ROTARY_INPUT_TYPE_SYSTEM_NAVIGATION);
+    constexpr int32_t kMainDisplay =
+            static_cast<int32_t>(emulator::VehicleDisplay::MAIN);
+
+    // 1. Key button with ACTION_DOWN on press and ACTION_UP on release (Up = 280).
+    QPushButton* upButton = button("carrotary_upButton");
+    ASSERT_NE(upButton, nullptr);
+    QMetaObject::invokeMethod(upButton, "pressed");
+    QMetaObject::invokeMethod(upButton, "released");
+    pumpLooper();
+
+    ASSERT_EQ(mCapturedMessages.size(), 2u);
+    EXPECT_EQ(mCapturedMessages[0].msg_type(),
+              emulator::MsgType::SET_PROPERTY_CMD);
+    ASSERT_EQ(mCapturedMessages[0].value_size(), 1);
+    EXPECT_EQ(mCapturedMessages[0].value(0).prop(), kHwKeyInputProp);
+    EXPECT_THAT(mCapturedMessages[0].value(0).int32_values(),
+                ElementsAre(kActionDown, 280, kMainDisplay));
+    ASSERT_EQ(mCapturedMessages[0].value(0).int64_values_size(), 1);
+
+    EXPECT_EQ(mCapturedMessages[1].msg_type(),
+              emulator::MsgType::SET_PROPERTY_CMD);
+    ASSERT_EQ(mCapturedMessages[1].value_size(), 1);
+    EXPECT_EQ(mCapturedMessages[1].value(0).prop(), kHwKeyInputProp);
+    EXPECT_THAT(mCapturedMessages[1].value(0).int32_values(),
+                ElementsAre(kActionUp, 280, kMainDisplay));
+    ASSERT_EQ(mCapturedMessages[1].value(0).int64_values_size(), 1);
+    EXPECT_LT(mCapturedMessages[0].value(0).int64_values(0),
+              mCapturedMessages[1].value(0).int64_values(0));
+
+    // 2. Home button sends ACTION_DOWN and ACTION_UP with keyCode = 3.
+    mCapturedMessages.clear();
+    QPushButton* homeButton = button("carrotary_homeButton");
+    ASSERT_NE(homeButton, nullptr);
+    QMetaObject::invokeMethod(homeButton, "pressed");
+    QMetaObject::invokeMethod(homeButton, "released");
+    pumpLooper();
+
+    ASSERT_EQ(mCapturedMessages.size(), 2u);
+    EXPECT_EQ(mCapturedMessages[0].value(0).prop(), kHwKeyInputProp);
+    EXPECT_THAT(mCapturedMessages[0].value(0).int32_values(),
+                ElementsAre(kActionDown, 3, kMainDisplay));
+    ASSERT_EQ(mCapturedMessages[0].value(0).int64_values_size(), 1);
+    EXPECT_EQ(mCapturedMessages[1].value(0).prop(), kHwKeyInputProp);
+    EXPECT_THAT(mCapturedMessages[1].value(0).int32_values(),
+                ElementsAre(kActionUp, 3, kMainDisplay));
+    ASSERT_EQ(mCapturedMessages[1].value(0).int64_values_size(), 1);
+
+    // 3. Clockwise rotary press + long-press tick + release (detents = 1).
+    mCapturedMessages.clear();
+    QPushButton* clockwise = button("carrotary_clockwiseButton");
+    ASSERT_NE(clockwise, nullptr);
+    QMetaObject::invokeMethod(clockwise, "pressed");
+    fireLongPressTimer();
+    QMetaObject::invokeMethod(clockwise, "released");
+    pumpLooper();
+
+    ASSERT_EQ(mCapturedMessages.size(), 2u);
+    for (int i = 0; i < 2; ++i) {
+        EXPECT_EQ(mCapturedMessages[i].msg_type(),
+                  emulator::MsgType::SET_PROPERTY_CMD);
+        ASSERT_EQ(mCapturedMessages[i].value_size(), 1);
+        EXPECT_EQ(mCapturedMessages[i].value(0).prop(), kHwRotaryInputProp);
+        EXPECT_THAT(mCapturedMessages[i].value(0).int32_values(),
+                    ElementsAre(kSystemNav, 1, kMainDisplay));
+        ASSERT_EQ(mCapturedMessages[i].value(0).int64_values_size(), 1);
+    }
+    EXPECT_LT(mCapturedMessages[0].value(0).int64_values(0),
+              mCapturedMessages[1].value(0).int64_values(0));
+
+    // 4. Counterclockwise rotary press + release (detents = -1).
+    mCapturedMessages.clear();
+    QPushButton* counterclockwise = button("carrotary_counterclockwiseButton");
+    ASSERT_NE(counterclockwise, nullptr);
+    QMetaObject::invokeMethod(counterclockwise, "pressed");
+    QMetaObject::invokeMethod(counterclockwise, "released");
+    pumpLooper();
+
+    ASSERT_EQ(mCapturedMessages.size(), 1u);
+    EXPECT_EQ(mCapturedMessages[0].msg_type(),
+              emulator::MsgType::SET_PROPERTY_CMD);
+    ASSERT_EQ(mCapturedMessages[0].value_size(), 1);
+    EXPECT_EQ(mCapturedMessages[0].value(0).prop(), kHwRotaryInputProp);
+    EXPECT_THAT(mCapturedMessages[0].value(0).int32_values(),
+                ElementsAre(kSystemNav, -1, kMainDisplay));
+    ASSERT_EQ(mCapturedMessages[0].value(0).int64_values_size(), 1);
 }
