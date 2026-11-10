@@ -61,6 +61,7 @@
 #include "android/emulation/control/ServiceUtils.h"
 #include "android/emulation/control/audio/AudioStream.h"
 #include "android/emulation/control/battery_agent.h"
+#include "android/emulation/control/camera/AnimationStateStream.h"
 #include "android/emulation/control/camera/VirtualSceneCamera.h"
 #include "android/emulation/control/clipboard/Clipboard.h"
 #include "android/emulation/control/finger_agent.h"
@@ -133,14 +134,15 @@ static Status toGrpcStatus(const absl::Status& status) {
 
 // Logic and data behind the server's behavior.
 class EmulatorControllerImpl final
-    : public EmulatorController::WithCallbackMethod_streamLogcat<
-              EmulatorController::WithCallbackMethod_streamClipboard<
-                      EmulatorController::WithCallbackMethod_streamNotification<
-                              EmulatorController::WithCallbackMethod_streamInputEvent<
-                                      EmulatorController::
-                                              WithCallbackMethod_injectWheel<
-                                                      EmulatorController::
-                                                              Service>>>>> {
+    : public EmulatorController::WithCallbackMethod_streamAnimationState<
+              EmulatorController::WithCallbackMethod_streamLogcat<
+                      EmulatorController::WithCallbackMethod_streamClipboard<
+                              EmulatorController::WithCallbackMethod_streamNotification<
+                                      EmulatorController::WithCallbackMethod_streamInputEvent<
+                                              EmulatorController::
+                                                      WithCallbackMethod_injectWheel<
+                                                              EmulatorController::
+                                                                      Service>>>>>> {
 public:
     EmulatorControllerImpl(const AndroidConsoleAgents* agents)
         : mAgents(agents),
@@ -152,6 +154,7 @@ public:
           mTouchpadEventSender(std::make_shared<TouchpadEventSender>(agents)),
           mWheelEventSender(std::make_shared<WheelEventSender>(agents)),
           mCamera(agents->sensors),
+          mAnimationStateStream(agents->virtual_scene),
           mClipboard(Clipboard::getClipboard(agents->clipboard)),
           mLooper(android::base::ThreadLooper::get()),
           mNotificationStream(&mCamera, agents) {}
@@ -1688,6 +1691,24 @@ public:
         return Status::OK;
     }
 
+    Status setAnimationState(ServerContext* /*context*/,
+                             const SetAnimationStateRequest* request,
+                             ::google::protobuf::Empty* /*reply*/) override {
+        return mAnimationStateStream.setAnimationState(request);
+    }
+
+    Status getAnimationState(ServerContext* /*context*/,
+                             const AnimationStateTarget* request,
+                             AnimationState* reply) override {
+        return mAnimationStateStream.getAnimationState(request, reply);
+    }
+
+    ::grpc::ServerWriteReactor<AnimationState>* streamAnimationState(
+            ::grpc::CallbackServerContext* /*context*/,
+            const AnimationStateTarget* request) override {
+        return mAnimationStateStream.streamAnimationState(request);
+    }
+
 private:
     const AndroidConsoleAgents* mAgents;
     std::shared_ptr<keyboard::KeyEventSender> mKeyEventSender;
@@ -1702,6 +1723,7 @@ private:
     NotificationStream mNotificationStream;
 
     VirtualSceneCamera mCamera;
+    AnimationStateStream mAnimationStateStream;
     Clipboard* mClipboard;
     Looper* mLooper;
 
