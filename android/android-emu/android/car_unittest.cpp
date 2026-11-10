@@ -14,16 +14,44 @@
 #include "android/car.h"
 
 #include <gtest/gtest.h>
+#include <string>
 
 #include "android/car-cluster.h"
+#include "android/emulation/android_qemud.h"
 #include "android/emulation/testing/TestVmLock.h"
 
+extern "C" {
+int qemud_multiplexer_connect(QemudMultiplexer* m,
+                              const char* service_name,
+                              int channel_id);
+void qemud_multiplexer_serial_recv(void* opaque,
+                                   int channel,
+                                   uint8_t* msg,
+                                   int msglen);
+void qemud_multiplexer_disconnect(QemudMultiplexer* m, int channel);
+}
+
 namespace android {
+
+namespace {
+
+void recordCallbackA(const char* msg, int len, void* context) {
+    auto* out = static_cast<std::string*>(context);
+    out->assign(msg, len);
+}
+
+void recordCallbackB(const char* msg, int len, void* context) {
+    auto* out = static_cast<std::string*>(context);
+    out->assign(msg, len);
+}
+
+}  // namespace
 
 TEST(CarVmLock, SendCarAndClusterDataAcquireVmLock) {
     VmLock* prev = VmLock::set(nullptr);
     EXPECT_FALSE(VmLock::hasInstance());
-    set_car_call_back(nullptr, nullptr);
+    register_car_callback(nullptr, nullptr);
+    unregister_car_callback(nullptr, nullptr);
     set_car_cluster_call_back(nullptr);
     EXPECT_FALSE(VmLock::hasInstance());
     VmLock::set(prev);
@@ -37,18 +65,50 @@ TEST(CarVmLock, SendCarAndClusterDataAcquireVmLock) {
     EXPECT_EQ(1, testLock.mLockCount);
     EXPECT_EQ(1, testLock.mUnlockCount);
 
-    set_car_call_back(nullptr, nullptr);
+    register_car_callback(nullptr, nullptr);
     EXPECT_EQ(2, testLock.mLockCount);
     EXPECT_EQ(2, testLock.mUnlockCount);
 
-    android_send_car_cluster_data(reinterpret_cast<const uint8_t*>(kDummyMsg),
-                                  sizeof(kDummyMsg));
+    unregister_car_callback(nullptr, nullptr);
     EXPECT_EQ(3, testLock.mLockCount);
     EXPECT_EQ(3, testLock.mUnlockCount);
 
-    set_car_cluster_call_back(nullptr);
+    android_send_car_cluster_data(reinterpret_cast<const uint8_t*>(kDummyMsg),
+                                  sizeof(kDummyMsg));
     EXPECT_EQ(4, testLock.mLockCount);
     EXPECT_EQ(4, testLock.mUnlockCount);
+
+    set_car_cluster_call_back(nullptr);
+    EXPECT_EQ(5, testLock.mLockCount);
+    EXPECT_EQ(5, testLock.mUnlockCount);
+}
+
+TEST(CarCallbackTest, MultipleListenersAndUnregister) {
+    TestVmLock testLock;
+    android_car_init();
+    ASSERT_EQ(0, qemud_multiplexer_connect(qemud_multiplexer, "car", 1));
+
+    std::string receivedA;
+    std::string receivedB;
+    register_car_callback(&recordCallbackA, &receivedA);
+    register_car_callback(&recordCallbackB, &receivedB);
+
+    // _hwCar_connect enables 4-hex-char framing on the QEMUD client.
+    uint8_t framedMsg1[] = "0005hello";
+    qemud_multiplexer_serial_recv(qemud_multiplexer, 1, framedMsg1,
+                                  sizeof(framedMsg1) - 1);
+    EXPECT_EQ("hello", receivedA);
+    EXPECT_EQ("hello", receivedB);
+
+    unregister_car_callback(&recordCallbackA, &receivedA);
+    uint8_t framedMsg2[] = "0005world";
+    qemud_multiplexer_serial_recv(qemud_multiplexer, 1, framedMsg2,
+                                  sizeof(framedMsg2) - 1);
+    EXPECT_EQ("hello", receivedA);
+    EXPECT_EQ("world", receivedB);
+
+    unregister_car_callback(&recordCallbackB, &receivedB);
+    qemud_multiplexer_disconnect(qemud_multiplexer, 1);
 }
 
 }  // namespace android
