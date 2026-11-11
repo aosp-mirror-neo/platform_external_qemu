@@ -75,7 +75,7 @@ static void checkLocationsRecord(emulator::SensorSession::SensorRecord record) {
     EXPECT_EQ(record.locations(0).altitude_m(), -22.799999237060547);
     EXPECT_EQ(record.locations(0).vertical_accuracy_meters(), 2);
     EXPECT_EQ(record.locations(0).point().lat_e7(), 374179327);
-    EXPECT_EQ(record.locations(0).point().lng_e7(), 3074104962);
+    EXPECT_EQ(record.locations(0).point().lng_e7(), -1220862334);
 }
 
 TEST(SensorSessionPlayback, WriteReadFile) {
@@ -94,7 +94,7 @@ TEST(SensorSessionPlayback, WriteReadFile) {
     auto* testLocation = testSensorRecord1->add_locations();
     auto* testPoint = testLocation->mutable_point();
     testPoint->set_lat_e7(374179327);
-    testPoint->set_lng_e7(3074104962);
+    testPoint->set_lng_e7(-1220862334);
     testLocation->set_accuracy_mm(39599);
     testLocation->set_altitude_m(-22.799999237060547);
     testLocation->set_vertical_accuracy_meters(2);
