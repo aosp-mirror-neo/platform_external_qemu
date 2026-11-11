@@ -1085,9 +1085,10 @@ bool emuglConfig_init(EmuglConfig* config,
     }
 #endif
 
-    if (vulkan_mode_selected == "swangle") {
-        // No 'swangle' for vulkan mode, use swiftshader
-        vulkan_mode_selected = "swiftshader";
+    if (vulkan_mode_selected == "swangle" ||
+        vulkan_mode_selected == "swiftshader") {
+        // No 'swangle' or 'swiftshader' for vulkan mode, use lavapipe
+        vulkan_mode_selected = "lavapipe";
     }
 
     // Select GLES mode
@@ -1337,9 +1338,6 @@ void emuglConfig_setupEnv(const EmuglConfig* config) {
 #else
         system->envSet("ANDROID_EMU_VK_ICD", NULL);
 #endif
-    } else if ((strcmp(config->vulkan_backend, "swiftshader") == 0)) {
-        // Use Swiftshader vk icd if using swiftshader_indirect
-        system->envSet("ANDROID_EMU_VK_ICD", "swiftshader");
     } else {
         // Use lavapipe vk icd by default
         system->envSet("ANDROID_EMU_VK_ICD", "lavapipe");

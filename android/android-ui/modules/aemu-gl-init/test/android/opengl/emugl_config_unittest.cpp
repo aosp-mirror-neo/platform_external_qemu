@@ -308,9 +308,9 @@ TEST(EmuglConfig, initFromUISetting) {
         case WINSYS_GLESBACKEND_PREFERENCE_AUTO:
             EXPECT_STREQ(AUTO_GLES_RESULT, config.gles_backend);
 #ifdef __APPLE__
-            // When host gpu is not enforced, swiftshader will be used on macOS
+            // When host gpu is not enforced, lavapipe will be used on macOS
             // for vulkan
-            EXPECT_STREQ("swiftshader", config.vulkan_backend);
+            EXPECT_STREQ(LAVAPIPE_RESULT, config.vulkan_backend);
 #else
             EXPECT_STREQ("host", config.vulkan_backend);
 #endif
@@ -318,8 +318,8 @@ TEST(EmuglConfig, initFromUISetting) {
         case WINSYS_GLESBACKEND_PREFERENCE_ANGLE_DEPRECATED:
             // Deprecated, used to test swangle here
             EXPECT_STREQ(SWANGLE_RESULT, config.gles_backend);
-            EXPECT_STREQ("swiftshader", config.vulkan_backend);
-            EXPECT_STREQ("swiftshader",
+            EXPECT_STREQ(LAVAPIPE_RESULT, config.vulkan_backend);
+            EXPECT_STREQ("lavapipe",
                          System::get()->envGet("ANDROID_EMU_VK_ICD").c_str());
             break;
         case WINSYS_GLESBACKEND_PREFERENCE_ANGLE9_DEPRECATED:
@@ -329,7 +329,7 @@ TEST(EmuglConfig, initFromUISetting) {
             break;
         case WINSYS_GLESBACKEND_PREFERENCE_SWIFTSHADER_DEPRECATED:
             EXPECT_STREQ(SWIFTSHADER_RESULT, config.gles_backend);
-            EXPECT_STREQ("swiftshader", config.vulkan_backend);
+            EXPECT_STREQ(LAVAPIPE_RESULT, config.vulkan_backend);
             break;
         case WINSYS_GLESBACKEND_PREFERENCE_NATIVEGL_DEPRECATED:
         case WINSYS_GLESBACKEND_PREFERENCE_HARDWARE:
@@ -345,10 +345,7 @@ TEST(EmuglConfig, initFromUISetting) {
         }
 
         // Check if ANDROID_EMU_VK_ICD is set correctly based on the vulkan mode
-        if (strcmp(config.vulkan_backend, "swiftshader") == 0) {
-            EXPECT_STREQ("swiftshader",
-                         System::get()->envGet("ANDROID_EMU_VK_ICD").c_str());
-        } else if (strcmp(config.vulkan_backend, "lavapipe") == 0) {
+        if (strcmp(config.vulkan_backend, "lavapipe") == 0) {
             EXPECT_STREQ("lavapipe",
                          System::get()->envGet("ANDROID_EMU_VK_ICD").c_str());
         } else if (strcmp(config.vulkan_backend, "host") == 0) {
@@ -402,6 +399,18 @@ TEST(EmuglConfig, initWithEmuglConfigInit) {
         EmuglConfig config;
         EXPECT_TRUE(androidEmuglConfigInit(&config, "software", "auto", false,
                                            WINSYS_GLESBACKEND_PREFERENCE_AUTO, 0));
+        EXPECT_STREQ(LAVAPIPE_RESULT, config.vulkan_backend);
+    }
+
+    {
+        // Reset feature flags
+        feature_reset();
+
+        // with '-gpu swiftshader' value
+        EmuglConfig config;
+        EXPECT_TRUE(androidEmuglConfigInit(&config, "swiftshader", "auto", false,
+                                           WINSYS_GLESBACKEND_PREFERENCE_AUTO, 0));
+        EXPECT_STREQ(SWIFTSHADER_RESULT, config.gles_backend);
         EXPECT_STREQ(LAVAPIPE_RESULT, config.vulkan_backend);
     }
 
@@ -637,7 +646,7 @@ TEST(EmuglConfig, setupEnv) {
 
         EmuglConfig config = {};
         snprintf(config.gles_backend, sizeof(config.gles_backend), "swangle");
-        snprintf(config.vulkan_backend, sizeof(config.vulkan_backend), "swiftshader");
+        snprintf(config.vulkan_backend, sizeof(config.vulkan_backend), "lavapipe");
 
         emuglConfig_setupEnv(&config);
 
