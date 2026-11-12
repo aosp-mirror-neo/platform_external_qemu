@@ -31,6 +31,8 @@ public:
     WINDOW_MOCK(MOCK_METHOD3, showMessage);
 
     WINDOW_MOCK(MOCK_METHOD1, fold);
+
+    WINDOW_MOCK(MOCK_METHOD0, getLayout);
 };
 
 }  // namespace android

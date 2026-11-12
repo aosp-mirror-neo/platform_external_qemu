@@ -196,10 +196,10 @@ OLD_DIR=$PWD
 cd $OPT_OUT
 
 # gfxstream relies on VK_DRIVER_FILES to switch between different vulkan
-# libraries. We want to use swiftshader_vk in unittests.
+# libraries. We want to use lavapipe in unittests.
 if [ "$OPT_GFXSTREAM" ] ; then
-    export VK_DRIVER_FILES=$PWD/lib64/vulkan/vk_swiftshader_icd.json
-    export VK_ICD_FILENAMES=VK_DRIVER_FILES
+    export VK_DRIVER_FILES=$PWD/lib64/vulkan/lvp_icd.json
+    export VK_ICD_FILENAMES=$VK_DRIVER_FILES
     # Path to the vulkan ICD loader used for testing, libvulkan.so
     export LD_LIBRARY_PATH=$PWD/lib64/vulkan:$PWD/lib64/gles_swiftshader
 fi
@@ -207,7 +207,7 @@ fi
 # Flags for SwANGLE
 export ANGLE_DEFAULT_PLATFORM=swiftshader
 # Mac CTest fails if ANDROID_EMU_VK_ICD is not set explicitly
-export ANDROID_EMU_VK_ICD=swiftshader
+export ANDROID_EMU_VK_ICD=lavapipe
 
 ${CTEST} -j ${NUM_JOBS} --output-on-failure || ${CTEST} --rerun-failed --output-on-failure 1>&2 || panic "Failures in unittests"
 

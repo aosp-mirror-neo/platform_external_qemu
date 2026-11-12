@@ -9,6 +9,7 @@ android_add_library(TARGET android-emu-protos SHARED LICENSE Apache-2.0)
 
 if(WINDOWS_MSVC_X86_64)
   protobuf_generate_with_plugin(
+    APPEND_PATH
     TARGET android-emu-protos
     PROTOS automation.proto
            crash_info.proto
@@ -21,12 +22,13 @@ if(WINDOWS_MSVC_X86_64)
            route.proto
            sensor_session.proto
            sim_access_rules.proto
-           snapshot.proto
+           ${AEMU_PROTO_DIR}/services/snapshot/snapshot.proto
            snapshot_deps.proto
            VehicleHalProto.proto
            verified_boot_config.proto
            xr_emulator_conn.proto
            lights_conn.proto
+    IMPORT_DIRS "${ANDROID_QEMU2_TOP_DIR}/../protobuf/src"
     OUT_VAR AEMU_PROTOS_SRC
     EXPORT_MACRO "AEMU_PROTOS")
   set_source_files_properties(
@@ -37,6 +39,7 @@ if(WINDOWS_MSVC_X86_64)
                              PUBLIC AEMU_PROTOS=__declspec\(dllimport\))
 else()
   protobuf_generate_with_plugin(
+    APPEND_PATH
     TARGET android-emu-protos
     PROTOS automation.proto
            crash_info.proto
@@ -49,12 +52,13 @@ else()
            route.proto
            sensor_session.proto
            sim_access_rules.proto
-           snapshot.proto
+           ${AEMU_PROTO_DIR}/services/snapshot/snapshot.proto
            snapshot_deps.proto
            VehicleHalProto.proto
            verified_boot_config.proto
            xr_emulator_conn.proto
-           lights_conn.proto)
+           lights_conn.proto
+    IMPORT_DIRS "${ANDROID_QEMU2_TOP_DIR}/../protobuf/src")
 endif()
 target_link_libraries(android-emu-protos PRIVATE protobuf::libprotobuf)
 target_include_directories(android-emu-protos PUBLIC ${CMAKE_CURRENT_BINARY_DIR})

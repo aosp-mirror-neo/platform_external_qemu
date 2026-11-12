@@ -334,6 +334,8 @@ static int getSavedChargeLevel() {
 }
 
 static BatteryCharger getSavedCharger() {
+    AvdInfo* avd = getConsoleAgents()->settings->avdInfo();
+    bool isGlasses = avd && avdInfo_getAvdFlavor(avd) == AVD_GLASSES;
     const char* avdPath = path_getAvdContentPath(
             getConsoleAgents()->settings->hw()->avd_name);
     if (avdPath) {
@@ -341,27 +343,30 @@ static BatteryCharger getSavedCharger() {
                 avdPath + QString(Ui::Settings::PER_AVD_SETTINGS_NAME);
         QSettings avdSpecificSettings(avdSettingsFile, QSettings::IniFormat);
 
-        int noMiscPipe = avdInfo_getApiLevel(
-                                 getConsoleAgents()->settings->avdInfo()) < 26;
+        bool noMiscPipe = avd && avdInfo_getApiLevel(avd) < 26;
 
         BatteryCharger defaultCharger = BATTERY_CHARGER_NONE;
 
-        if (noMiscPipe) {
+        if (noMiscPipe || isGlasses) {
             defaultCharger = BATTERY_CHARGER_AC;
         }
 
-        // If api level is lower than 26, use ac charging as the default value.
-        return (BatteryCharger)avdSpecificSettings
-                .value(Ui::Settings::PER_AVD_BATTERY_CHARGER_TYPE3,
-                       defaultCharger)
-                .toInt();
+        // If api level is lower than 26 or AVD flavor is glasses, use AC
+        // charging as the default value.
+        return static_cast<BatteryCharger>(
+                avdSpecificSettings
+                        .value(Ui::Settings::PER_AVD_BATTERY_CHARGER_TYPE3,
+                               defaultCharger)
+                        .toInt());
     } else {
         // Use the global settings if no AVD.
+        BatteryCharger defaultCharger =
+                isGlasses ? BATTERY_CHARGER_AC : BATTERY_CHARGER_NONE;
         QSettings settings;
-        return (BatteryCharger)settings
-                .value(Ui::Settings::BATTERY_CHARGER_TYPE2,
-                       BATTERY_CHARGER_NONE)
-                .toInt();
+        return static_cast<BatteryCharger>(
+                settings.value(Ui::Settings::BATTERY_CHARGER_TYPE2,
+                               defaultCharger)
+                        .toInt());
     }
 }
 

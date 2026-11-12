@@ -31,35 +31,37 @@ namespace android {
 namespace base {
 
 
+#  define LAVAPIPE_RESULT "lavapipe"
 #if defined(_WIN32)
 #  define LIB_NAME(x)  x ".dll"
-#  define LAVAPIPE_RESULT "lavapipe"
 #  define HOST_VULKAN_RESULT "host"
 #  define SWIFTSHADER_RESULT "swiftshader"
 #  define SWANGLE_RESULT "swiftshader" // Windows redirects swangle to swiftshader
 #  define AUTO_GLES_RESULT "host"
 #  define AUTO_GLES_RESULT_35_PLUS "host"
+#  define HOST_GLES_RESULT_35_PLUS "host"
 #elif defined(__APPLE__)
 #  define LIB_NAME(x)  "lib" x ".dylib"
 #if defined(__arm64__)
-#  define LAVAPIPE_RESULT "lavapipe"
 #  define HOST_VULKAN_RESULT "host"
+#  define AUTO_GLES_RESULT_35_PLUS (hasMetal4() ? "angle" : "swangle")
+#  define HOST_GLES_RESULT_35_PLUS "angle"
 #else
-#  define LAVAPIPE_RESULT "swiftshader" // TODO(b/462005807)
-#  define HOST_VULKAN_RESULT "swiftshader"
+#  define HOST_VULKAN_RESULT "lavapipe"
+#  define AUTO_GLES_RESULT_35_PLUS "swangle"
+#  define HOST_GLES_RESULT_35_PLUS "host"
 #endif
 #  define SWIFTSHADER_RESULT "swangle" // Mac redirects swiftshader to swangle
 #  define SWANGLE_RESULT "swangle"
 #  define AUTO_GLES_RESULT "host"
-#  define AUTO_GLES_RESULT_35_PLUS "swangle"
 #else
 #  define LIB_NAME(x)  "lib" x ".so"
-#  define LAVAPIPE_RESULT "lavapipe"
 #  define HOST_VULKAN_RESULT "host"
 #  define SWIFTSHADER_RESULT "swiftshader"
 #  define SWANGLE_RESULT "swangle"
 #  define AUTO_GLES_RESULT "host"
 #  define AUTO_GLES_RESULT_35_PLUS "host"
+#  define HOST_GLES_RESULT_35_PLUS "host"
 #endif
 
 static std::string makeLibSubPath(const char* name) {
@@ -306,9 +308,9 @@ TEST(EmuglConfig, initFromUISetting) {
         case WINSYS_GLESBACKEND_PREFERENCE_AUTO:
             EXPECT_STREQ(AUTO_GLES_RESULT, config.gles_backend);
 #ifdef __APPLE__
-            // When host gpu is not enforced, swiftshader will be used on macOS
+            // When host gpu is not enforced, lavapipe will be used on macOS
             // for vulkan
-            EXPECT_STREQ("swiftshader", config.vulkan_backend);
+            EXPECT_STREQ(LAVAPIPE_RESULT, config.vulkan_backend);
 #else
             EXPECT_STREQ("host", config.vulkan_backend);
 #endif
@@ -316,8 +318,8 @@ TEST(EmuglConfig, initFromUISetting) {
         case WINSYS_GLESBACKEND_PREFERENCE_ANGLE_DEPRECATED:
             // Deprecated, used to test swangle here
             EXPECT_STREQ(SWANGLE_RESULT, config.gles_backend);
-            EXPECT_STREQ("swiftshader", config.vulkan_backend);
-            EXPECT_STREQ("swiftshader",
+            EXPECT_STREQ(LAVAPIPE_RESULT, config.vulkan_backend);
+            EXPECT_STREQ("lavapipe",
                          System::get()->envGet("ANDROID_EMU_VK_ICD").c_str());
             break;
         case WINSYS_GLESBACKEND_PREFERENCE_ANGLE9_DEPRECATED:
@@ -327,7 +329,7 @@ TEST(EmuglConfig, initFromUISetting) {
             break;
         case WINSYS_GLESBACKEND_PREFERENCE_SWIFTSHADER_DEPRECATED:
             EXPECT_STREQ(SWIFTSHADER_RESULT, config.gles_backend);
-            EXPECT_STREQ("swiftshader", config.vulkan_backend);
+            EXPECT_STREQ(LAVAPIPE_RESULT, config.vulkan_backend);
             break;
         case WINSYS_GLESBACKEND_PREFERENCE_NATIVEGL_DEPRECATED:
         case WINSYS_GLESBACKEND_PREFERENCE_HARDWARE:
@@ -343,10 +345,7 @@ TEST(EmuglConfig, initFromUISetting) {
         }
 
         // Check if ANDROID_EMU_VK_ICD is set correctly based on the vulkan mode
-        if (strcmp(config.vulkan_backend, "swiftshader") == 0) {
-            EXPECT_STREQ("swiftshader",
-                         System::get()->envGet("ANDROID_EMU_VK_ICD").c_str());
-        } else if (strcmp(config.vulkan_backend, "lavapipe") == 0) {
+        if (strcmp(config.vulkan_backend, "lavapipe") == 0) {
             EXPECT_STREQ("lavapipe",
                          System::get()->envGet("ANDROID_EMU_VK_ICD").c_str());
         } else if (strcmp(config.vulkan_backend, "host") == 0) {
@@ -360,7 +359,8 @@ TEST(EmuglConfig, initFromUISetting) {
 #endif
         }
 
-        if (strcmp(config.gles_backend, "swangle") == 0) {
+        if (strcmp(config.gles_backend, "swangle") == 0 ||
+            strcmp(config.gles_backend, "angle") == 0) {
             std::string libSearchPath =
                     System::get()->envGet(System::kLibrarySearchListEnvVarName);
             EXPECT_NE(std::string::npos, libSearchPath.find("gles_angle"));
@@ -399,6 +399,18 @@ TEST(EmuglConfig, initWithEmuglConfigInit) {
         EmuglConfig config;
         EXPECT_TRUE(androidEmuglConfigInit(&config, "software", "auto", false,
                                            WINSYS_GLESBACKEND_PREFERENCE_AUTO, 0));
+        EXPECT_STREQ(LAVAPIPE_RESULT, config.vulkan_backend);
+    }
+
+    {
+        // Reset feature flags
+        feature_reset();
+
+        // with '-gpu swiftshader' value
+        EmuglConfig config;
+        EXPECT_TRUE(androidEmuglConfigInit(&config, "swiftshader", "auto", false,
+                                           WINSYS_GLESBACKEND_PREFERENCE_AUTO, 0));
+        EXPECT_STREQ(SWIFTSHADER_RESULT, config.gles_backend);
         EXPECT_STREQ(LAVAPIPE_RESULT, config.vulkan_backend);
     }
 
@@ -489,6 +501,100 @@ TEST(EmuglConfig, initWithEmuglConfigInitApiLevel) {
         }
     }
 
+    {
+        // When GuestAngle is enabled, API 35 should stay host even on macOS
+        feature_reset();
+        feature_set_if_not_overridden(kFeature_GuestAngle, true);
+        EmuglConfig config;
+        bool initRes = androidEmuglConfigInit(
+                &config, nullptr, "auto", false,
+                WINSYS_GLESBACKEND_PREFERENCE_AUTO, 35);
+        EXPECT_TRUE(initRes);
+        if (!onDenyList) {
+            EXPECT_STREQ(AUTO_GLES_RESULT, config.gles_backend);
+        }
+    }
+
+    {
+        // With "host" GPU mode, API level < 35 should use "host"
+        feature_reset();
+        EmuglConfig config;
+        bool initRes = androidEmuglConfigInit(
+                &config, "host", "host", false,
+                WINSYS_GLESBACKEND_PREFERENCE_AUTO, 34);
+        EXPECT_TRUE(initRes);
+        EXPECT_STREQ(HOST_VULKAN_RESULT, config.vulkan_backend);
+        EXPECT_STREQ("host", config.gles_backend);
+    }
+
+    {
+        // With "host" GPU mode, API level == 35 should use HOST_GLES_RESULT_35_PLUS
+        feature_reset();
+        EmuglConfig config;
+        bool initRes = androidEmuglConfigInit(
+                &config, "host", "host", false,
+                WINSYS_GLESBACKEND_PREFERENCE_AUTO, 35);
+        EXPECT_TRUE(initRes);
+        EXPECT_STREQ(HOST_VULKAN_RESULT, config.vulkan_backend);
+        EXPECT_STREQ(HOST_GLES_RESULT_35_PLUS, config.gles_backend);
+    }
+
+    {
+        // With "host" GPU mode, API level > 35 (e.g. API 36) should use HOST_GLES_RESULT_35_PLUS
+        feature_reset();
+        EmuglConfig config;
+        bool initRes = androidEmuglConfigInit(
+                &config, "host", "host", false,
+                WINSYS_GLESBACKEND_PREFERENCE_AUTO, 36);
+        EXPECT_TRUE(initRes);
+        EXPECT_STREQ(HOST_VULKAN_RESULT, config.vulkan_backend);
+        EXPECT_STREQ(HOST_GLES_RESULT_35_PLUS, config.gles_backend);
+    }
+
+    {
+        // With "host" GPU mode and GuestAngle enabled, API 35 should stay "host"
+        feature_reset();
+        feature_set_if_not_overridden(kFeature_GuestAngle, true);
+        EmuglConfig config;
+        bool initRes = androidEmuglConfigInit(
+                &config, "host", "host", false,
+                WINSYS_GLESBACKEND_PREFERENCE_AUTO, 35);
+        EXPECT_TRUE(initRes);
+        EXPECT_STREQ(HOST_VULKAN_RESULT, config.vulkan_backend);
+        EXPECT_STREQ("host", config.gles_backend);
+    }
+
+    {
+        // When Vulkan is disabled, "auto" GPU mode on API 35 should fall back
+        // to swangle on macOS (since ANGLE on Vulkan cannot be used)
+        feature_reset();
+        feature_set_enabled_override(kFeature_Vulkan, false);
+        EmuglConfig config;
+        bool initRes = androidEmuglConfigInit(
+                &config, nullptr, "auto", false,
+                WINSYS_GLESBACKEND_PREFERENCE_AUTO, 35);
+        EXPECT_TRUE(initRes);
+        if (!onDenyList) {
+#ifdef __APPLE__
+            EXPECT_STREQ("swangle", config.gles_backend);
+#else
+            EXPECT_STREQ(AUTO_GLES_RESULT_35_PLUS, config.gles_backend);
+#endif
+        }
+    }
+
+    {
+        // When Vulkan is disabled, "host" GPU mode on API 35 should stay "host"
+        feature_reset();
+        feature_set_enabled_override(kFeature_Vulkan, false);
+        EmuglConfig config;
+        bool initRes = androidEmuglConfigInit(
+                &config, "host", "host", false,
+                WINSYS_GLESBACKEND_PREFERENCE_AUTO, 35);
+        EXPECT_TRUE(initRes);
+        EXPECT_STREQ(HOST_VULKAN_RESULT, config.vulkan_backend);
+        EXPECT_STREQ("host", config.gles_backend);
+    }
 }
 
 TEST(EmuglConfig, initNoWindowWithAuto) {
@@ -524,6 +630,86 @@ TEST(EmuglConfig, initNoWindowWithLavapipe) {
 }
 
 TEST(EmuglConfig, setupEnv) {
+    TestSystem testSys("foo", System::kProgramBitness, "/");
+    TestTempDir* myDir = testSys.getTempRoot();
+    myDir->makeSubDir(System::get()->getLauncherDirectory().c_str());
+    makeLibSubDir(myDir, "");
+
+    makeSwAngleSubDirAndFiles(myDir);
+    makeSwiftshaderSubDirAndFiles(myDir);
+
+    {
+        // Test setupEnv with swangle backend
+        System::get()->envSet("ANGLE_DEFAULT_PLATFORM", "");
+        System::get()->envSet("ANDROID_EGL_ON_EGL", "");
+        System::get()->envSet(System::kLibrarySearchListEnvVarName, "");
+
+        EmuglConfig config = {};
+        snprintf(config.gles_backend, sizeof(config.gles_backend), "swangle");
+        snprintf(config.vulkan_backend, sizeof(config.vulkan_backend), "lavapipe");
+
+        emuglConfig_setupEnv(&config);
+
+        EXPECT_STREQ("swiftshader",
+                     System::get()->envGet("ANGLE_DEFAULT_PLATFORM").c_str());
+        EXPECT_STREQ("1",
+                     System::get()->envGet("ANDROID_EGL_ON_EGL").c_str());
+        std::string libSearchPath =
+                System::get()->envGet(System::kLibrarySearchListEnvVarName);
+        EXPECT_NE(std::string::npos, libSearchPath.find("gles_angle"));
+    }
+
+    {
+        // Test setupEnv with angle backend
+        System::get()->envSet("ANGLE_DEFAULT_PLATFORM", "");
+        System::get()->envSet("ANDROID_EGL_ON_EGL", "");
+        System::get()->envSet(System::kLibrarySearchListEnvVarName, "");
+
+        EmuglConfig config = {};
+        snprintf(config.gles_backend, sizeof(config.gles_backend), "angle");
+        snprintf(config.vulkan_backend, sizeof(config.vulkan_backend), "host");
+
+        emuglConfig_setupEnv(&config);
+
+        EXPECT_STREQ("vulkan",
+                     System::get()->envGet("ANGLE_DEFAULT_PLATFORM").c_str());
+        EXPECT_STREQ("1",
+                     System::get()->envGet("ANDROID_EGL_ON_EGL").c_str());
+        std::string libSearchPath =
+                System::get()->envGet(System::kLibrarySearchListEnvVarName);
+        EXPECT_NE(std::string::npos, libSearchPath.find("gles_angle"));
+    }
+
+    {
+        // Test setupEnv with host backend
+        System::get()->envSet("ANGLE_DEFAULT_PLATFORM", "");
+        System::get()->envSet("ANDROID_EGL_ON_EGL", "");
+        System::get()->envSet(System::kLibrarySearchListEnvVarName, "");
+
+        EmuglConfig config = {};
+        snprintf(config.gles_backend, sizeof(config.gles_backend), "host");
+        snprintf(config.vulkan_backend, sizeof(config.vulkan_backend), "host");
+
+        emuglConfig_setupEnv(&config);
+
+        EXPECT_STREQ("",
+                     System::get()->envGet("ANGLE_DEFAULT_PLATFORM").c_str());
+        EXPECT_STREQ("",
+                     System::get()->envGet("ANDROID_EGL_ON_EGL").c_str());
+    }
+}
+
+TEST(EmuglConfig, getRenderer) {
+    EXPECT_EQ(SELECTED_RENDERER_HOST, emuglConfig_get_renderer("host"));
+    EXPECT_EQ(SELECTED_RENDERER_HOST, emuglConfig_get_renderer("on"));
+    EXPECT_EQ(SELECTED_RENDERER_SWIFTSHADER_INDIRECT, emuglConfig_get_renderer("swiftshader"));
+    EXPECT_EQ(SELECTED_RENDERER_ANGLE_INDIRECT, emuglConfig_get_renderer("swangle"));
+    EXPECT_EQ(SELECTED_RENDERER_ANGLE_INDIRECT, emuglConfig_get_renderer("angle"));
+    EXPECT_EQ(SELECTED_RENDERER_LAVAPIPE, emuglConfig_get_renderer("lavapipe"));
+    EXPECT_EQ(SELECTED_RENDERER_LAVAPIPE, emuglConfig_get_renderer("llvmpipe"));
+    EXPECT_EQ(SELECTED_RENDERER_ERROR, emuglConfig_get_renderer("error"));
+    EXPECT_EQ(SELECTED_RENDERER_UNKNOWN, emuglConfig_get_renderer("unknown"));
+    EXPECT_EQ(SELECTED_RENDERER_UNKNOWN, emuglConfig_get_renderer(nullptr));
 }
 
 TEST(EmuglConfig, hostGpuProps) {
