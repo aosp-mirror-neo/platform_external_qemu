@@ -136,5 +136,11 @@ std::string sanitizeEnvironmentVariableForCrashAnnotation(
 // redacting custom filesystem paths while preserving built-in ICD names.
 std::string sanitizeVulkanIcdForCrashAnnotation(std::string_view vk_icd);
 
+// Sanitizes free-form error log and dump messages (such as ERRLOG,
+// internal-msg, and crash-on-exit annotations), redacting local filesystem
+// paths, custom snapshot/AVD names, and TURN configuration credentials while
+// preserving source file basenames and diagnostic text.
+std::string sanitizeCrashLogMessageForAnnotation(std::string_view message);
+
 }  // namespace crashreport
 }  // namespace android

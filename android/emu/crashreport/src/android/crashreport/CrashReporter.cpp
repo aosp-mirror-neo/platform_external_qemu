@@ -100,7 +100,9 @@ CrashReporter* CrashReporter::get() {
 }
 
 void CrashReporter::GenerateDump(const char* message) {
-    mAnnotationLog << message;
+    if (message) {
+        mAnnotationLog << sanitizeCrashLogMessageForAnnotation(message);
+    }
 }
 
 static const char* formatConsent(CrashConsent::Consent c) {
@@ -150,11 +152,14 @@ void CrashReporter::GenerateDumpAndDie(const char* message) {
 
 void CrashReporter::SetExitMode(const char* message) {
     mHangDetector->stop();
-    attachData(kCrashOnExitFileName, message);
+    attachData(kCrashOnExitFileName,
+               message ? sanitizeCrashLogMessageForAnnotation(message) : "");
 }
 
 void CrashReporter::passDumpMessage(const char* message) {
-    mAnnotationLog << message;
+    if (message) {
+        mAnnotationLog << sanitizeCrashLogMessageForAnnotation(message);
+    }
 }
 
 void CrashReporter::attachData(std::string name,
@@ -447,6 +452,287 @@ std::string sanitizeCommaBundle(std::string_view bundle) {
     return rebuilt;
 }
 
+bool isIdentifierChar(char c) {
+    const auto uc = static_cast<unsigned char>(c);
+    return absl::ascii_isalnum(uc) || c == '_' || c == '-' || c == '.';
+}
+
+bool looksLikeLogFilesystemPath(std::string_view token) {
+    if (token.empty() || token == "/dev/null" || token == "stdio" ||
+        token == kRedacted) {
+        return false;
+    }
+    if (absl::StartsWithIgnoreCase(token, "file://")) {
+        return true;
+    }
+    if (absl::StartsWithIgnoreCase(token, "http://") ||
+        absl::StartsWithIgnoreCase(token, "https://")) {
+        return false;
+    }
+    if (token.front() == '/' && token.size() > 1 && token[1] != '/') {
+        return true;
+    }
+    if (absl::StartsWith(token, "~/") || absl::StartsWith(token, "~\\") ||
+        absl::StartsWith(token, "./") || absl::StartsWith(token, "../") ||
+        absl::StartsWith(token, ".\\") || absl::StartsWith(token, "..\\")) {
+        return true;
+    }
+    const bool has_windows_drive_prefix =
+            token.size() >= 2 &&
+            absl::ascii_isalpha(static_cast<unsigned char>(token[0])) &&
+            token[1] == ':';
+    if (has_windows_drive_prefix || absl::StrContains(token, '\\')) {
+        return true;
+    }
+    const size_t first_slash = token.find('/');
+    if (first_slash == std::string_view::npos) {
+        return false;
+    }
+    if (token.find('/', first_slash + 1) != std::string_view::npos) {
+        return true;
+    }
+    return absl::StrContains(token, '.');
+}
+
+bool looksLikeQuotedPathWithSpaces(std::string_view inner) {
+    if (inner.empty() || inner == "/dev/null" || inner == kRedacted) {
+        return false;
+    }
+    if (absl::StartsWithIgnoreCase(inner, "file://")) {
+        return true;
+    }
+    if (inner.front() == '/' && inner.size() > 1 && inner[1] != '/' &&
+        inner[1] != ' ') {
+        return true;
+    }
+    if (absl::StartsWith(inner, "~/") || absl::StartsWith(inner, "~\\") ||
+        absl::StartsWith(inner, "./") || absl::StartsWith(inner, "../") ||
+        absl::StartsWith(inner, ".\\") || absl::StartsWith(inner, "..\\") ||
+        absl::StartsWith(inner, "\\\\")) {
+        return true;
+    }
+    return inner.size() >= 3 &&
+           absl::ascii_isalpha(static_cast<unsigned char>(inner[0])) &&
+           inner[1] == ':' && (inner[2] == '\\' || inner[2] == '/');
+}
+
+bool isSensitiveContextWord(std::string_view word) {
+    const std::string normalized = normalizeIdentifier(stripLeadingDashes(word));
+    if (normalized.empty()) {
+        return false;
+    }
+    if (normalizedKeyRequiresValueRedaction(normalized)) {
+        return true;
+    }
+    static constexpr std::string_view kContextWords[] = {
+            "avd",        "credential", "credentials", "loadvm",   "savevm",
+            "snapshot",   "snapshots",  "turncfg",     "username",
+    };
+    static_assert(isSortedArray(kContextWords),
+                  "kContextWords must remain sorted");
+    return std::binary_search(std::begin(kContextWords),
+                              std::end(kContextWords), normalized);
+}
+
+std::string_view trimTrailingHorizontalSpace(std::string_view text) {
+    while (!text.empty() && (text.back() == ' ' || text.back() == '\t')) {
+        text.remove_suffix(1);
+    }
+    return text;
+}
+
+std::string_view extractPrecedingContextWord(std::string_view prefix) {
+    prefix = trimTrailingHorizontalSpace(prefix);
+    if (!prefix.empty() && (prefix.back() == ':' || prefix.back() == '=')) {
+        prefix.remove_suffix(1);
+        prefix = trimTrailingHorizontalSpace(prefix);
+    }
+    if (!prefix.empty() && (prefix.back() == '\'' || prefix.back() == '"')) {
+        prefix.remove_suffix(1);
+    }
+    size_t end = prefix.size();
+    size_t start = end;
+    while (start > 0 && isIdentifierChar(prefix[start - 1])) {
+        --start;
+    }
+    return prefix.substr(start, end - start);
+}
+
+bool tryRedactAfterKnownLogPrefix(std::string_view line, std::string* out) {
+    static constexpr std::string_view kFullTailPrefixes[] = {
+            "cannot load snapshot:",
+            "could not create empty qcow2:",
+            "file not exist:",
+            "snapshot not found with name:",
+            "turncfg: bad json result:",
+            "turncfg: json is missing iceservers/ice_servers tag, received:",
+            "turncfg: param:",
+            "unusable turn config:",
+    };
+    const std::string lower = absl::AsciiStrToLower(line);
+    for (std::string_view prefix : kFullTailPrefixes) {
+        const size_t pos = lower.find(prefix);
+        if (pos != std::string::npos) {
+            const size_t prefix_end = pos + prefix.size();
+            *out = absl::StrCat(line.substr(0, prefix_end), " ", kRedacted);
+            return true;
+        }
+    }
+    return false;
+}
+
+std::string redactSensitiveQuotedSpans(std::string_view line) {
+    std::string result;
+    result.reserve(line.size());
+    size_t i = 0;
+    while (i < line.size()) {
+        const char ch = line[i];
+        if (ch != '\'' && ch != '"') {
+            result.push_back(ch);
+            ++i;
+            continue;
+        }
+        const size_t close = line.find(ch, i + 1);
+        if (close == std::string_view::npos) {
+            absl::StrAppend(&result, line.substr(i));
+            break;
+        }
+        const std::string_view inner = line.substr(i + 1, close - i - 1);
+        const std::string_view prev_word =
+                extractPrecedingContextWord(line.substr(0, i));
+        if (isSensitiveContextWord(prev_word) ||
+            looksLikeQuotedPathWithSpaces(inner)) {
+            result.push_back(ch);
+            absl::StrAppend(&result, kRedacted);
+            result.push_back(ch);
+        } else {
+            absl::StrAppend(&result, line.substr(i, close - i + 1));
+        }
+        i = close + 1;
+    }
+    return result;
+}
+
+bool isLeadingWrapperPunct(char c) {
+    return c == '(' || c == '[' || c == '{' || c == '\'' || c == '"';
+}
+
+bool isTrailingWrapperPunct(char c) {
+    return c == ')' || c == ']' || c == '}' || c == '\'' || c == '"' ||
+           c == ',' || c == ';';
+}
+
+std::string sanitizeLogCoreToken(std::string_view core) {
+    if (core.empty() || core == kRedacted) {
+        return std::string(core);
+    }
+    if (absl::StartsWithIgnoreCase(core, "turn:") ||
+        absl::StartsWithIgnoreCase(core, "turns:")) {
+        return std::string(kRedacted);
+    }
+    const size_t eq = core.find('=');
+    if (eq != std::string_view::npos) {
+        const std::string_view key = core.substr(0, eq);
+        const std::string_view val = core.substr(eq + 1);
+        const std::string normalized_key =
+                normalizeIdentifier(stripLeadingDashes(key));
+        if (normalizedKeyRequiresValueRedaction(normalized_key) ||
+            normalizedFlagRedactsNextArg(normalized_key) ||
+            looksLikeLogFilesystemPath(val)) {
+            return absl::StrCat(key, "=", kRedacted);
+        }
+        return std::string(core);
+    }
+    if (looksLikeLogFilesystemPath(core)) {
+        return std::string(kRedacted);
+    }
+    return std::string(core);
+}
+
+bool isColonLabelRedactingNextToken(std::string_view normalized) {
+    static constexpr std::string_view kColonLabels[] = {
+            "avd",        "credential", "credentials", "loadvm",   "passwd",
+            "password",   "savevm",     "secret",      "snapshot", "token",
+            "turncfg",    "username",
+    };
+    static_assert(isSortedArray(kColonLabels),
+                  "kColonLabels must remain sorted");
+    return std::binary_search(std::begin(kColonLabels), std::end(kColonLabels),
+                              normalized);
+}
+
+bool logTokenRedactsNext(std::string_view core, bool had_trailing_colon) {
+    if (looksLikeOptionFlag(core) && !absl::StrContains(core, '=') &&
+        flagRedactsNextArg(core)) {
+        return true;
+    }
+    if (absl::StrContains(core, '/') || absl::StrContains(core, '\\')) {
+        return false;
+    }
+    const std::string normalized = normalizeIdentifier(stripLeadingDashes(core));
+    if (normalized == "loadvm" || normalized == "savevm") {
+        return true;
+    }
+    return had_trailing_colon && isColonLabelRedactingNextToken(normalized);
+}
+
+std::string sanitizeLogToken(std::string_view raw_token, bool* redact_next) {
+    size_t start = 0;
+    while (start < raw_token.size() && isLeadingWrapperPunct(raw_token[start])) {
+        ++start;
+    }
+    size_t end = raw_token.size();
+    while (end > start && isTrailingWrapperPunct(raw_token[end - 1])) {
+        --end;
+    }
+    bool had_trailing_colon = false;
+    if (end > start + 1 && raw_token[end - 1] == ':' &&
+        !(end - start == 2 &&
+          absl::ascii_isalpha(static_cast<unsigned char>(raw_token[start])))) {
+        --end;
+        had_trailing_colon = true;
+    }
+    const std::string_view leading = raw_token.substr(0, start);
+    const std::string_view core = raw_token.substr(start, end - start);
+    const std::string_view trailing = raw_token.substr(end);
+
+    if (*redact_next && !looksLikeOptionFlag(core)) {
+        *redact_next = false;
+        return absl::StrCat(leading, kRedacted, trailing);
+    }
+    *redact_next = logTokenRedactsNext(core, had_trailing_colon);
+    return absl::StrCat(leading, sanitizeLogCoreToken(core), trailing);
+}
+
+std::string sanitizeCrashLogLine(std::string_view line) {
+    std::string prefix_redacted;
+    if (tryRedactAfterKnownLogPrefix(line, &prefix_redacted)) {
+        return prefix_redacted;
+    }
+    const std::string quote_sanitized = redactSensitiveQuotedSpans(line);
+    std::string_view view(quote_sanitized);
+    std::string result;
+    result.reserve(view.size());
+    bool redact_next = false;
+    size_t i = 0;
+    while (i < view.size()) {
+        if (absl::ascii_isspace(static_cast<unsigned char>(view[i]))) {
+            result.push_back(view[i]);
+            ++i;
+            continue;
+        }
+        const size_t token_start = i;
+        while (i < view.size() &&
+               !absl::ascii_isspace(static_cast<unsigned char>(view[i]))) {
+            ++i;
+        }
+        absl::StrAppend(&result,
+                        sanitizeLogToken(view.substr(token_start, i - token_start),
+                                         &redact_next));
+    }
+    return result;
+}
+
 }  // namespace
 
 std::string sanitizeCommandLineForCrashAnnotation(
@@ -521,6 +807,35 @@ std::string sanitizeVulkanIcdForCrashAnnotation(std::string_view vk_icd) {
         return std::string(kRedacted);
     }
     return std::string(vk_icd);
+}
+
+std::string sanitizeCrashLogMessageForAnnotation(std::string_view message) {
+    if (message.empty()) {
+        return "";
+    }
+    std::string result;
+    result.reserve(message.size());
+    size_t pos = 0;
+    while (pos < message.size()) {
+        const size_t newline = message.find('\n', pos);
+        if (newline == std::string_view::npos) {
+            absl::StrAppend(&result, sanitizeCrashLogLine(message.substr(pos)));
+            break;
+        }
+        std::string_view line = message.substr(pos, newline - pos);
+        bool had_cr = false;
+        if (!line.empty() && line.back() == '\r') {
+            line.remove_suffix(1);
+            had_cr = true;
+        }
+        absl::StrAppend(&result, sanitizeCrashLogLine(line));
+        if (had_cr) {
+            result.push_back('\r');
+        }
+        result.push_back('\n');
+        pos = newline + 1;
+    }
+    return result;
 }
 
 }  // namespace crashreport

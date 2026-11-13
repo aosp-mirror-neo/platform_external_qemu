@@ -28,6 +28,7 @@ using android::crashreport::AnnotationStreambuf;
 using android::crashreport::Breadcrumb;
 using android::crashreport::BreadcrumbTracker;
 using android::crashreport::sanitizeCommandLineForCrashAnnotation;
+using android::crashreport::sanitizeCrashLogMessageForAnnotation;
 using android::crashreport::sanitizeEnvironmentVariableForCrashAnnotation;
 using android::crashreport::sanitizeVulkanIcdForCrashAnnotation;
 
@@ -353,4 +354,66 @@ TEST(CrashAnnotationSanitizerTest, SanitizesEnvironmentVariablesAndVulkanIcd) {
     EXPECT_EQ(sanitizeVulkanIcdForCrashAnnotation(
                       R"(C:\Users\bob\custom_icd.json)"),
               "<redacted>");
+}
+
+TEST(CrashAnnotationSanitizerTest,
+     SanitizesCrashLogMessagesPathsSnapshotsAndTurnCredentials) {
+    EXPECT_EQ(sanitizeCrashLogMessageForAnnotation(""), "");
+
+    // Snapshot.cpp:949 error log format with unquoted custom snapshot name.
+    EXPECT_EQ(sanitizeCrashLogMessageForAnnotation(
+                      "E1113 19:00:00.123456 12345 Snapshot.cpp:949] The "
+                      "emulator hardware cannot load snapshot: "
+                      "Alice_Secret_Work_Snapshot\n"),
+              "E1113 19:00:00.123456 12345 Snapshot.cpp:949] The emulator "
+                      "hardware cannot load snapshot: <redacted>\n");
+
+    // Quoted snapshot name in internal-msg / error log.
+    EXPECT_EQ(sanitizeCrashLogMessageForAnnotation(
+                      "The configuration of snapshot 'Secret_Snapshot_Name' "
+                      "doesn't match the current AVD configuration.\n"),
+              "The configuration of snapshot '<redacted>' doesn't match the "
+                      "current AVD configuration.\n");
+
+    // Home-relative, POSIX, Windows, and spaced quoted paths, preserving
+    // source basenames and non-path slash terms like I/O and read/write.
+    EXPECT_EQ(sanitizeCrashLogMessageForAnnotation(
+                      "ERROR | console.cpp:903: Failed to open "
+                      "~/.emulator_console_auth_token: Permission denied\n"
+                      "qemu-system-x86_64: cannot open "
+                      "'/Users/alice/My AVDs/Pixel 9.avd/snapshots/work "
+                      "snap/ram.bin' for read/write (I/O error)\n"
+                      "Could not create empty qcow2: "
+                      "C:\\Users\\bob\\AppData\\Local\\Android\\Sdk\\empty.qcow2"),
+              "ERROR | console.cpp:903: Failed to open <redacted>: Permission "
+              "denied\n"
+              "qemu-system-x86_64: cannot open '<redacted>' for read/write "
+              "(I/O error)\n"
+              "Could not create empty qcow2: <redacted>");
+
+    // TurnConfig.cpp error logs containing TURN credentials/JSON.
+    EXPECT_EQ(sanitizeCrashLogMessageForAnnotation(
+                      "TurnCFG: Bad json result: "
+                      "{\"iceServers\":[{\"urls\":\"turn:turn.example.com:3478\","
+                      "\"username\":\"alice\",\"credential\":\"secret_pw\"}]}\n"
+                      "TurnCFG: JSON is missing iceServers/ice_servers tag, "
+                      "received:{\"username\":\"alice\",\"password\":\"pw123\"}\n"
+                      "Unusable turn config: user:secret@turn.example.com"),
+              "TurnCFG: Bad json result: <redacted>\n"
+              "TurnCFG: JSON is missing iceServers/ice_servers tag, received: "
+              "<redacted>\n"
+              "Unusable turn config: <redacted>");
+
+    // Free-form log lines with JSON credentials, CLI flags, Unicode paths,
+    // and CRLF line endings.
+    EXPECT_EQ(sanitizeCrashLogMessageForAnnotation(
+                      "WebRTC error for {\"username\": \"alice\", "
+                      "\"credential\": \"secret_token\", \"urls\": "
+                      "\"turns:turn.example.com:5349\"}\r\n"
+                      "Failed to launch -avd SecretAvd -loadvm SecretSnap "
+                      "avd_dir=/Users/alice/测试_🚀_é/Pixel.avd\r\n"),
+              "WebRTC error for {\"username\": \"<redacted>\", "
+              "\"credential\": \"<redacted>\", \"urls\": \"<redacted>\"}\r\n"
+              "Failed to launch -avd <redacted> -loadvm <redacted> "
+              "avd_dir=<redacted>\r\n");
 }
