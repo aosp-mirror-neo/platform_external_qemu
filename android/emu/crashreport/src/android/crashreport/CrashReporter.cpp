@@ -16,14 +16,20 @@
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <algorithm>
+#include <cmath>
 #include <fstream>
+#include <iterator>
 #include <map>
 #include <ostream>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
-#include <cmath>
+#include "absl/strings/ascii.h"
+#include "absl/strings/match.h"
+#include "absl/strings/str_cat.h"
 #include "aemu/base/files/PathUtils.h"
 #include "aemu/base/memory/LazyInstance.h"
 #include "android/base/system/System.h"
@@ -190,6 +196,331 @@ void CrashReporter::attachData(std::string name,
     }
 
     mAnnotations.push_back(std::move(annotation));
+}
+
+namespace {
+
+constexpr std::string_view kRedacted = "<redacted>";
+
+template <size_t N>
+constexpr bool isSortedArray(const std::string_view (&arr)[N]) {
+    for (size_t i = 1; i < N; ++i) {
+        if (arr[i] < arr[i - 1]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool looksLikeOptionFlag(std::string_view arg) {
+    return arg.size() >= 2 && arg[0] == '-' &&
+           !absl::ascii_isdigit(static_cast<unsigned char>(arg[1]));
+}
+
+std::string_view stripLeadingDashes(std::string_view key) {
+    while (!key.empty() && key.front() == '-') {
+        key.remove_prefix(1);
+    }
+    return key;
+}
+
+// Lowercases an option/property identifier and normalizes '-' and '.' to '_'
+// so hyphenated, underscored, and dotted spellings match one canonical table.
+std::string normalizeIdentifier(std::string_view input) {
+    std::string normalized = absl::AsciiStrToLower(input);
+    std::replace(normalized.begin(), normalized.end(), '-', '_');
+    std::replace(normalized.begin(), normalized.end(), '.', '_');
+    return normalized;
+}
+
+// Command-line flags whose subsequent argument is a path, user-chosen name,
+// credential/key, device/user identifier, or sensitive endpoint.
+bool normalizedFlagRedactsNextArg(std::string_view normalized) {
+    if (normalized.empty()) {
+        return false;
+    }
+    if (absl::EndsWith(normalized, "dir") ||
+        absl::EndsWith(normalized, "path") ||
+        absl::EndsWith(normalized, "file") ||
+        absl::EndsWith(normalized, "_id") || normalized == "id" ||
+        absl::EndsWith(normalized, "_key") || normalized == "key") {
+        return true;
+    }
+
+    static constexpr std::string_view kSensitiveValueFlags[] = {
+            "acpi_config",
+            "android_serialno",
+            "append",
+            "append_userspace_opt",
+            "avd",
+            "bios",
+            "cache",
+            "cdrom",
+            "charmap",
+            "check_snapshot_loadable",
+            "d",
+            "data",
+            "dns_server",
+            "dtb",
+            "dump_audio",
+            "fda",
+            "fdb",
+            "grpc_allowlist",
+            "grpc_tls_ca",
+            "grpc_tls_cer",
+            "hda",
+            "hdb",
+            "hdc",
+            "hdd",
+            "http_proxy",
+            "icc_profile",
+            "image",
+            "initdata",
+            "initrd",
+            "kernel",
+            "l",
+            "loadvm",
+            "logcat_output",
+            "mac_address",
+            "mtdblock",
+            "name",
+            "net_tap_script_down",
+            "net_tap_script_up",
+            "netsim_args",
+            "onion",
+            "packet_streamer_endpoint",
+            "perf_stat",
+            "pflash",
+            "phone_number",
+            "prop",
+            "qemu",
+            "ramdisk",
+            "record_session",
+            "report_console",
+            "savevm",
+            "sd",
+            "sdcard",
+            "serialno",
+            "snapshot",
+            "snapstorage",
+            "spice",
+            "studio_params",
+            "system",
+            "tcpdump",
+            "turncfg",
+            "unix_pipe",
+            "vendor",
+            "virtualscene_poster",
+            "vnc",
+            "wifi_mac_address",
+            "wifi_tap_script_down",
+            "wifi_tap_script_up",
+    };
+    static_assert(isSortedArray(kSensitiveValueFlags),
+                  "kSensitiveValueFlags must remain sorted");
+    return std::binary_search(std::begin(kSensitiveValueFlags),
+                              std::end(kSensitiveValueFlags), normalized);
+}
+
+bool flagRedactsNextArg(std::string_view arg) {
+    const std::string_view stripped = stripLeadingDashes(arg);
+    return !stripped.empty() &&
+           normalizedFlagRedactsNextArg(normalizeIdentifier(stripped));
+}
+
+bool normalizedKeyRequiresValueRedaction(std::string_view normalized) {
+    if (normalized == "key" || absl::EndsWith(normalized, "_key") ||
+        absl::EndsWith(normalized, "_home") ||
+        absl::EndsWith(normalized, "_database")) {
+        return true;
+    }
+    static constexpr std::string_view kSensitiveKeySubstrings[] = {
+            "allowlist",        "avd_display_name", "avd_id",
+            "avd_name",         "cert",             "dir",
+            "file",             "icc_profile",      "mac_address",
+            "passwd",           "password",         "path",
+            "phone_number",     "proxy",            "secret",
+            "serialno",         "snapshot_name",    "tls_ca",
+            "tls_cer",          "token",            "user_id",
+    };
+    return std::any_of(std::begin(kSensitiveKeySubstrings),
+                       std::end(kSensitiveKeySubstrings),
+                       [&](std::string_view substr) {
+                           return absl::StrContains(normalized, substr);
+                       });
+}
+
+bool looksLikeFilesystemPath(std::string_view val) {
+    if (val.empty() || val == "/dev/null" || val == "stdio") {
+        return false;
+    }
+    const bool has_windows_drive_prefix =
+            val.size() >= 2 &&
+            absl::ascii_isalpha(static_cast<unsigned char>(val[0])) &&
+            val[1] == ':';
+    return has_windows_drive_prefix || absl::StrContains(val, '/') ||
+           absl::StrContains(val, '\\');
+}
+
+std::string_view extractBasename(std::string_view path) {
+    const size_t sep = path.find_last_of("/\\");
+    if (sep == std::string_view::npos) {
+        return path;
+    }
+    return path.substr(sep + 1);
+}
+
+// Splits a QEMU comma-delimited option list on unescaped commas (where ",," is
+// an escaped literal comma inside a value, e.g. file=/path/with,,comma/sys.img).
+std::vector<std::string_view> splitQemuCommaTokens(std::string_view input) {
+    std::vector<std::string_view> tokens;
+    size_t token_start = 0;
+    size_t i = 0;
+    while (i < input.size()) {
+        if (input[i] != ',') {
+            ++i;
+            continue;
+        }
+        if (i + 1 < input.size() && input[i + 1] == ',') {
+            i += 2;
+            continue;
+        }
+        tokens.push_back(input.substr(token_start, i - token_start));
+        ++i;
+        token_start = i;
+    }
+    tokens.push_back(input.substr(token_start));
+    return tokens;
+}
+
+std::string sanitizeCommaBundle(std::string_view bundle);
+
+std::string sanitizeToken(std::string_view token, bool is_top_level) {
+    if (token.empty()) {
+        return "";
+    }
+    if (is_top_level && token.front() == '@') {
+        return absl::StrCat("@", kRedacted);
+    }
+
+    const bool is_flag = is_top_level && token.front() == '-';
+    if (is_top_level && !is_flag && absl::StrContains(token, ',') &&
+        absl::StrContains(token, '=')) {
+        return sanitizeCommaBundle(token);
+    }
+
+    const size_t eq = token.find('=');
+    if (eq != std::string_view::npos) {
+        const std::string_view key = token.substr(0, eq);
+        const std::string_view val = token.substr(eq + 1);
+        const std::string normalized_key =
+                normalizeIdentifier(stripLeadingDashes(key));
+        const bool redact_key =
+                normalizedKeyRequiresValueRedaction(normalized_key) ||
+                (is_flag && normalizedFlagRedactsNextArg(normalized_key));
+        if (!redact_key && is_flag && absl::StrContains(val, ',') &&
+            absl::StrContains(val, '=')) {
+            return absl::StrCat(key, "=", sanitizeCommaBundle(val));
+        }
+        if (redact_key || looksLikeFilesystemPath(val)) {
+            return absl::StrCat(key, "=", kRedacted);
+        }
+        return std::string(token);
+    }
+
+    if (!is_flag && looksLikeFilesystemPath(token)) {
+        return std::string(kRedacted);
+    }
+    return std::string(token);
+}
+
+std::string sanitizeCommaBundle(std::string_view bundle) {
+    const std::vector<std::string_view> subtokens = splitQemuCommaTokens(bundle);
+    std::string rebuilt;
+    for (size_t i = 0; i < subtokens.size(); ++i) {
+        if (i > 0) {
+            rebuilt.push_back(',');
+        }
+        absl::StrAppend(&rebuilt,
+                        sanitizeToken(subtokens[i], /*is_top_level=*/false));
+    }
+    return rebuilt;
+}
+
+}  // namespace
+
+std::string sanitizeCommandLineForCrashAnnotation(
+        const std::vector<std::string_view>& args) {
+    if (args.empty()) {
+        return "";
+    }
+
+    std::string result(extractBasename(args[0]));
+    bool redact_next = false;
+    for (size_t i = 1; i < args.size(); ++i) {
+        const std::string_view arg = args[i];
+        result.push_back(' ');
+        if (redact_next && !looksLikeOptionFlag(arg)) {
+            absl::StrAppend(&result, kRedacted);
+            redact_next = false;
+            continue;
+        }
+        redact_next = false;
+        if (arg == "-qemu" || arg == "--qemu") {
+            const std::string_view suffix =
+                    (i + 1 < args.size()) ? " <redacted>" : "";
+            absl::StrAppend(&result, arg, suffix);
+            break;
+        }
+        // Only treat arg as a separate flag taking the next parameter when it
+        // doesn't already contain "=value".
+        if (looksLikeOptionFlag(arg) && !absl::StrContains(arg, '=') &&
+            flagRedactsNextArg(arg)) {
+            absl::StrAppend(&result, arg);
+            redact_next = true;
+            continue;
+        }
+        absl::StrAppend(&result, sanitizeToken(arg, /*is_top_level=*/true));
+    }
+    return result;
+}
+
+std::string sanitizeCommandLineForCrashAnnotation(int argc,
+                                                  const char* const* argv) {
+    if (argc <= 0 || argv == nullptr) {
+        return "";
+    }
+    std::vector<std::string_view> views;
+    views.reserve(static_cast<size_t>(argc));
+    for (int i = 0; i < argc; ++i) {
+        if (argv[i] != nullptr) {
+            views.emplace_back(argv[i]);
+        }
+    }
+    return sanitizeCommandLineForCrashAnnotation(views);
+}
+
+std::string sanitizeEnvironmentVariableForCrashAnnotation(
+        std::string_view env_entry) {
+    const size_t eq = env_entry.find('=');
+    if (eq == std::string_view::npos) {
+        return std::string(env_entry);
+    }
+    const std::string_view key = env_entry.substr(0, eq);
+    const std::string_view val = env_entry.substr(eq + 1);
+    const std::string normalized_key = normalizeIdentifier(key);
+    if (normalizedKeyRequiresValueRedaction(normalized_key) ||
+        looksLikeFilesystemPath(val)) {
+        return absl::StrCat(key, "=", kRedacted);
+    }
+    return std::string(env_entry);
+}
+
+std::string sanitizeVulkanIcdForCrashAnnotation(std::string_view vk_icd) {
+    if (looksLikeFilesystemPath(vk_icd)) {
+        return std::string(kRedacted);
+    }
+    return std::string(vk_icd);
 }
 
 }  // namespace crashreport

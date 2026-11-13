@@ -292,16 +292,12 @@ bool crashhandler_init(int argc, char** argv) {
     // actually get started.
     reporter->hangDetector().pause(true);
 
-    std::string arguments;
-    arguments.reserve(1024);
-
-    // Add command line arguments to the crash reports. Skip the first
-    // one to not add user path to the qemu binary and improve readability
-    for (int i = 1; i < argc; i++) {
-        absl::StrAppend(&arguments, argv[i]);
-        absl::StrAppend(&arguments, " ");
-    }
-    reporter->attachData("command_line", arguments);
+    // Add sanitized command line arguments to the crash reports (redacting AVD
+    // names, snapshot names, credentials, and local filesystem paths).
+    reporter->attachData(
+            "command_line",
+            android::crashreport::sanitizeCommandLineForCrashAnnotation(argc,
+                                                                        argv));
 
     // Add important environment variables to the crash reports
     // Do not add all of them to reduce possible PII exposure
@@ -316,7 +312,8 @@ bool crashhandler_init(int argc, char** argv) {
         "ANDROID_EMULATOR_DISCOVERY_DIR",
     };
     const auto allEnv = System::get()->envGetAll();
-    arguments.clear();
+    std::string arguments;
+    arguments.reserve(1024);
     for (const std::string& env : allEnv) {
         const bool shouldReport =
                 std::any_of(envPrefixes.begin(), envPrefixes.end(),
@@ -329,8 +326,11 @@ bool crashhandler_init(int argc, char** argv) {
                              });
 
         if (shouldReport) {
-            absl::StrAppend(&arguments, env);
-            absl::StrAppend(&arguments, "\n");
+            absl::StrAppend(
+                    &arguments,
+                    android::crashreport::
+                            sanitizeEnvironmentVariableForCrashAnnotation(env),
+                    "\n");
         }
     }
 

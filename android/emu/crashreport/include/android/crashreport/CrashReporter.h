@@ -20,6 +20,7 @@
 #include <memory>
 #include <ostream>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -116,6 +117,24 @@ private:
     std::ostream mAnnotationLog{&mAnnotationBuf};
     bool mInitialized{false};
 };
+
+// Sanitizes command-line arguments for crash report annotations, redacting
+// user-chosen AVD names, snapshot names, credentials, identifiers, and
+// filesystem paths while preserving non-sensitive option flags and modes.
+std::string sanitizeCommandLineForCrashAnnotation(
+        const std::vector<std::string_view>& args);
+std::string sanitizeCommandLineForCrashAnnotation(int argc,
+                                                  const char* const* argv);
+
+// Sanitizes a "KEY=VALUE" environment variable entry for crash report
+// annotations, redacting values that contain filesystem paths or correspond
+// to sensitive/path keys.
+std::string sanitizeEnvironmentVariableForCrashAnnotation(
+        std::string_view env_entry);
+
+// Sanitizes the ANDROID_EMU_VK_ICD value for crash report annotations,
+// redacting custom filesystem paths while preserving built-in ICD names.
+std::string sanitizeVulkanIcdForCrashAnnotation(std::string_view vk_icd);
 
 }  // namespace crashreport
 }  // namespace android
