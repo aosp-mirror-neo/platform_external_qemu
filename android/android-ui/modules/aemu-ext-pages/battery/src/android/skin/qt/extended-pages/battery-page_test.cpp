@@ -198,8 +198,8 @@ TEST_F(BatteryPageTest, SavesAndLoadsStateFromSettings) {
     EXPECT_EQ(new_page->findChild<QSlider*>("bat_levelSlider")->value(), 42);
 }
 
-// Test that glasses AVDs default to AC charger and charging status.
-TEST_F(BatteryPageTest, GlassesAvdDefaultsToAcCharging) {
+// Test that glasses AVDs at 100% default to AC charger and full status.
+TEST_F(BatteryPageTest, GlassesAvdDefaultsToAcFullStatus) {
     setAvdFlavor(AVD_GLASSES);
 
     BatteryState capturedState;
@@ -207,6 +207,26 @@ TEST_F(BatteryPageTest, GlassesAvdDefaultsToAcCharging) {
             .WillOnce(SaveArg<0>(&capturedState));
     m_page->show();
 
+    EXPECT_EQ(capturedState.chargeLevel, 100);
+    EXPECT_EQ(capturedState.charger, BATTERY_CHARGER_AC);
+    EXPECT_EQ(capturedState.status, BATTERY_STATUS_FULL);
+    EXPECT_EQ(find<QComboBox>("bat_chargerBox")->currentData().toInt(),
+              BATTERY_CHARGER_AC);
+    EXPECT_EQ(find<QComboBox>("bat_statusBox")->currentData().toInt(),
+              BATTERY_STATUS_FULL);
+}
+
+// Test that glasses AVDs below 100% default to AC charger and charging status.
+TEST_F(BatteryPageTest, GlassesAvdBelowFullDefaultsToAcCharging) {
+    setAvdFlavor(AVD_GLASSES);
+    QSettings().setValue(Ui::Settings::BATTERY_CHARGE_LEVEL, 80);
+
+    BatteryState capturedState;
+    EXPECT_CALL(*m_mockController, setBattery(_))
+            .WillOnce(SaveArg<0>(&capturedState));
+    m_page->show();
+
+    EXPECT_EQ(capturedState.chargeLevel, 80);
     EXPECT_EQ(capturedState.charger, BATTERY_CHARGER_AC);
     EXPECT_EQ(capturedState.status, BATTERY_STATUS_CHARGING);
     EXPECT_EQ(find<QComboBox>("bat_chargerBox")->currentData().toInt(),
@@ -231,4 +251,20 @@ TEST_F(BatteryPageTest, PhoneAvdDefaultsToNoCharger) {
               BATTERY_CHARGER_NONE);
     EXPECT_EQ(find<QComboBox>("bat_statusBox")->currentData().toInt(),
               BATTERY_STATUS_NOT_CHARGING);
+}
+
+// Test that phone AVDs on AC at 100% continue to default to charging status.
+TEST_F(BatteryPageTest, PhoneAvdOnAcDefaultsToCharging) {
+    setAvdFlavor(AVD_PHONE);
+    QSettings().setValue(Ui::Settings::BATTERY_CHARGER_TYPE2,
+                         BATTERY_CHARGER_AC);
+
+    BatteryState capturedState;
+    EXPECT_CALL(*m_mockController, setBattery(_))
+            .WillOnce(SaveArg<0>(&capturedState));
+    m_page->show();
+
+    EXPECT_EQ(capturedState.chargeLevel, 100);
+    EXPECT_EQ(capturedState.charger, BATTERY_CHARGER_AC);
+    EXPECT_EQ(capturedState.status, BATTERY_STATUS_CHARGING);
 }
