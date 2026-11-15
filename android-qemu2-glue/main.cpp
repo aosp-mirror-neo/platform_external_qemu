@@ -2957,21 +2957,24 @@ extern "C" int main(int argc, char** argv) {
 
         args.add("-chardev");
         if (fc::isEnabled(fc::VirtconsoleLogcat)) {
-            if (opts->logcat) {
-                if (opts->logcat_output) {
-                    args.addFormat("file,id=forhvc1,path=%s",
-                                   opts->logcat_output);
-                } else {
-                    args.add("stdio,id=forhvc1,echo=on");
-                }
+            const bool hasLogcatFilter = opts->logcat && opts->logcat[0] != '\0';
+            const bool hasLogcatOutput =
+                    opts->logcat_output && opts->logcat_output[0] != '\0';
+            if (hasLogcatOutput) {
+                args.addFormat("file,id=forhvc1,path=%s", opts->logcat_output);
+            } else if (hasLogcatFilter) {
+                args.add("stdio,id=forhvc1,echo=on");
             } else {
                 args.add("null,id=forhvc1");
             }
 
             if (!(fc::isEnabled(fc::AndroidbootProps) ||
-                  fc::isEnabled(fc::AndroidbootProps2))) {
-                // it is going to bootconfig, `androidboot.logcat`
-                boot_property_add_logcat_pipe_virtconsole("*:V");
+                  fc::isEnabled(fc::AndroidbootProps2)) &&
+                (hasLogcatFilter || hasLogcatOutput)) {
+                // Legacy qemud path: leave qemu.logcat_filter unset when silent
+                // so guest init does not spawn goldfish-logcat.
+                boot_property_add_logcat_pipe_virtconsole(
+                        hasLogcatFilter ? opts->logcat : "*:V");
             }
         } else {
             args.add("null,id=forhvc1");
