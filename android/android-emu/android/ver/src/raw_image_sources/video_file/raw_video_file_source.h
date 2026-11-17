@@ -48,10 +48,11 @@ public:
 private:
     std::string file_;
     int64_t us_per_frame_;
-    int64_t seek_threshold_pts_;
     int64_t last_update_time_us_;
     int64_t last_update_time_pts_;
+    int64_t prev_frame_pts_;
     bool paused_;
+    bool at_eof_ = false;
 
     int64_t GetUsFromPts(int64_t pts) const;
     int64_t GetPtsFromUs(int64_t us) const;
@@ -96,6 +97,7 @@ private:
 
     VideoFile mVideoFile;
     AVFramePtr mFrameCache;
+    AVFramePtr mNextFrameCache;
     AVFramePtr mConvertedFrameCache;
     std::vector<uint8_t> mConvertedFrameBuffer;
 

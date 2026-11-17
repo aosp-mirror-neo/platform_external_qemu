@@ -4,6 +4,7 @@ android_add_library(
   SOURCE_DIR
   src
   SRC android/emulation/control/audio/AudioStream.cpp
+      android/emulation/control/camera/AnimationStateStream.cpp
       android/emulation/control/camera/VirtualSceneCamera.cpp
       android/emulation/control/clipboard/Clipboard.cpp
       android/emulation/control/EmulatorService.cpp
@@ -39,7 +40,8 @@ target_include_directories(emulator_controller-server-impl PUBLIC include
 android_add_test(
   TARGET emulator_controller-server-impl_unittest
   SOURCE_DIR test
-  SRC android/emulation/control/keyboard/EventSender_unittest.cpp
+  SRC android/emulation/control/camera/AnimationStateStream_unittest.cpp
+      android/emulation/control/keyboard/EventSender_unittest.cpp
       android/emulation/control/logcat/LogcatParser_unittest.cpp
       android/emulation/control/notifications/NotificationStream_unittest.cpp
       android/emulation/control/utils/SharedMemoryLibrary_unittest.cpp

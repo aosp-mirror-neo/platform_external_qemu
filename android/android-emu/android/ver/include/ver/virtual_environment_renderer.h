@@ -190,6 +190,32 @@ VER_EXPORT void ver_scene_set_frame_time_us(VerSceneHandle scene,
                                             uint64_t timeUs);
 
 /**
+ * @brief Retrieves the total animation length of the scene in microseconds.
+ *
+ * @param scene The handle of the scene.
+ * @return The animation length in microseconds, or 0 if the scene has no
+ *         finite animation duration.
+ */
+VER_EXPORT uint64_t ver_scene_get_animation_length_us(VerSceneHandle scene);
+
+/**
+ * @brief Retrieves the animation playback speed multiplier of the scene.
+ *
+ * @param scene The handle of the scene.
+ * @return The playback speed multiplier (defaults to 1.0f).
+ */
+VER_EXPORT float ver_scene_get_playback_speed(VerSceneHandle scene);
+
+/**
+ * @brief Sets the animation playback speed multiplier of the scene.
+ *
+ * @param scene The handle of the scene.
+ * @param speed Multiplier applied to elapsed time when advancing frame time
+ *              (supports positive, zero, and negative values).
+ */
+VER_EXPORT void ver_scene_set_playback_speed(VerSceneHandle scene, float speed);
+
+/**
  * @brief Retrieves the bounding box of the scene in world coordinates.
  *
  * @param scene The handle of the scene.
