@@ -27,6 +27,10 @@ using android::crashreport::AnnotationCircularStreambuf;
 using android::crashreport::AnnotationStreambuf;
 using android::crashreport::Breadcrumb;
 using android::crashreport::BreadcrumbTracker;
+using android::crashreport::CrashConsent;
+using android::crashreport::CrashReporter;
+using android::crashreport::formatUploadConsentForAnnotation;
+using android::crashreport::inferEarlyUploadConsent;
 using android::crashreport::sanitizeCommandLineForCrashAnnotation;
 using android::crashreport::sanitizeCrashLogMessageForAnnotation;
 using android::crashreport::sanitizeEnvironmentVariableForCrashAnnotation;
@@ -416,4 +420,145 @@ TEST(CrashAnnotationSanitizerTest,
               "\"credential\": \"<redacted>\", \"urls\": \"<redacted>\"}\r\n"
               "Failed to launch -avd <redacted> -loadvm <redacted> "
               "avd_dir=<redacted>\r\n");
+}
+
+TEST(CrashUploadConsentTagTest, FormatsConsentValuesAndFailsClosedOnUnknown) {
+    EXPECT_EQ(formatUploadConsentForAnnotation(CrashConsent::Consent::ALWAYS),
+              "always");
+    EXPECT_EQ(formatUploadConsentForAnnotation(CrashConsent::Consent::ASK),
+              "ask");
+    EXPECT_EQ(formatUploadConsentForAnnotation(CrashConsent::Consent::NEVER),
+              "never");
+    EXPECT_EQ(formatUploadConsentForAnnotation(
+                      static_cast<CrashConsent::Consent>(99)),
+              "never");
+    EXPECT_EQ(formatUploadConsentForAnnotation(
+                      static_cast<CrashConsent::Consent>(-1)),
+              "never");
+}
+
+TEST(CrashUploadConsentTagTest, UpdatesLiveCrashpadAnnotationInPlace) {
+    auto* reporter = CrashReporter::get();
+    reporter->setUploadConsent(CrashConsent::Consent::NEVER);
+    EXPECT_EQ(reporter->getUploadConsent(), "never");
+
+    reporter->setUploadConsent(CrashConsent::Consent::ALWAYS);
+    EXPECT_EQ(reporter->getUploadConsent(), "always");
+
+    reporter->setUploadConsent(CrashConsent::Consent::ASK);
+    EXPECT_EQ(reporter->getUploadConsent(), "ask");
+}
+
+TEST(CrashUploadConsentTagTest, InfersEarlyUploadConsentFromCliAndEnv) {
+    using Consent = CrashConsent::Consent;
+
+    EXPECT_EQ(inferEarlyUploadConsent(
+                      std::vector<std::string_view>{"emulator", "-avd", "Pix"},
+                      /*no_metrics_env=*/false),
+              Consent::ASK);
+    EXPECT_EQ(inferEarlyUploadConsent(
+                      std::vector<std::string_view>{"emulator",
+                                                    "-metrics-collection"},
+                      /*no_metrics_env=*/true),
+              Consent::NEVER);
+    EXPECT_EQ(inferEarlyUploadConsent(
+                      std::vector<std::string_view>{"emulator",
+                                                    "-metrics-collection",
+                                                    "-no-metrics"},
+                      /*no_metrics_env=*/false),
+              Consent::NEVER);
+    EXPECT_EQ(inferEarlyUploadConsent(
+                      std::vector<std::string_view>{"emulator",
+                                                    "--no-metrics"},
+                      /*no_metrics_env=*/false),
+              Consent::NEVER);
+    EXPECT_EQ(inferEarlyUploadConsent(
+                      std::vector<std::string_view>{"emulator",
+                                                    "-metrics-to-console"},
+                      /*no_metrics_env=*/false),
+              Consent::NEVER);
+    EXPECT_EQ(inferEarlyUploadConsent(
+                      std::vector<std::string_view>{
+                              "emulator", "-metrics-to-file",
+                              "/Users/alice/测试_🚀_é/metrics.json"},
+                      /*no_metrics_env=*/false),
+              Consent::NEVER);
+    EXPECT_EQ(inferEarlyUploadConsent(
+                      std::vector<std::string_view>{
+                              "emulator", "-metrics-to-file=/tmp/metrics.json"},
+                      /*no_metrics_env=*/false),
+              Consent::NEVER);
+    EXPECT_EQ(inferEarlyUploadConsent(
+                      std::vector<std::string_view>{"emulator",
+                                                    "-metrics-collection"},
+                      /*no_metrics_env=*/false),
+              Consent::ALWAYS);
+
+    // Explicit -crash-report-mode overrides metrics flags/env.
+    EXPECT_EQ(inferEarlyUploadConsent(
+                      std::vector<std::string_view>{"emulator", "-no-metrics",
+                                                    "-crash-report-mode",
+                                                    "always"},
+                      /*no_metrics_env=*/true),
+              Consent::ALWAYS);
+    EXPECT_EQ(inferEarlyUploadConsent(
+                      std::vector<std::string_view>{"emulator",
+                                                    "-metrics-collection",
+                                                    "--crash-report-mode=never"},
+                      /*no_metrics_env=*/false),
+              Consent::NEVER);
+    EXPECT_EQ(inferEarlyUploadConsent(
+                      std::vector<std::string_view>{"emulator",
+                                                    "-crash-report-mode",
+                                                    "disabled"},
+                      /*no_metrics_env=*/false),
+              Consent::NEVER);
+    EXPECT_EQ(inferEarlyUploadConsent(
+                      std::vector<std::string_view>{"emulator", "-no-metrics",
+                                                    "-crash-report-mode",
+                                                    "ask"},
+                      /*no_metrics_env=*/false),
+              Consent::ASK);
+    EXPECT_EQ(inferEarlyUploadConsent(
+                      std::vector<std::string_view>{"emulator", "-no-window",
+                                                    "-crash-report-mode",
+                                                    "ask"},
+                      /*no_metrics_env=*/false),
+              Consent::NEVER);
+    EXPECT_EQ(inferEarlyUploadConsent(
+                      std::vector<std::string_view>{
+                              "/sdk/qemu-system-aarch64-headless",
+                              "-crash-report-mode", "ask"},
+                      /*no_metrics_env=*/false),
+              Consent::NEVER);
+
+    // Unknown -crash-report-mode values fall back to metrics consent, a
+    // dangling -crash-report-mode does not swallow a following flag, and
+    // arguments after -qemu passthrough are ignored.
+    EXPECT_EQ(inferEarlyUploadConsent(
+                      std::vector<std::string_view>{"emulator", "-no-metrics",
+                                                    "-crash-report-mode",
+                                                    "invalid_mode"},
+                      /*no_metrics_env=*/false),
+              Consent::NEVER);
+    EXPECT_EQ(inferEarlyUploadConsent(
+                      std::vector<std::string_view>{"emulator",
+                                                    "-crash-report-mode",
+                                                    "-no-metrics"},
+                      /*no_metrics_env=*/false),
+              Consent::NEVER);
+    EXPECT_EQ(inferEarlyUploadConsent(
+                      std::vector<std::string_view>{
+                              "emulator", "-metrics-collection", "-qemu",
+                              "-no-metrics"},
+                      /*no_metrics_env=*/false),
+              Consent::ALWAYS);
+
+    EXPECT_EQ(inferEarlyUploadConsent(0, nullptr, /*no_metrics_env=*/false),
+              Consent::ASK);
+    EXPECT_EQ(inferEarlyUploadConsent(0, nullptr, /*no_metrics_env=*/true),
+              Consent::NEVER);
+    const char* raw_argv[] = {"emulator", nullptr, "-no-metrics"};
+    EXPECT_EQ(inferEarlyUploadConsent(3, raw_argv, /*no_metrics_env=*/false),
+              Consent::NEVER);
 }

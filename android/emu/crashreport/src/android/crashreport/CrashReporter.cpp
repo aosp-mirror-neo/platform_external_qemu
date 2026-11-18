@@ -17,7 +17,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <algorithm>
+#include <atomic>
 #include <cmath>
+#include <cstring>
 #include <fstream>
 #include <iterator>
 #include <map>
@@ -69,6 +71,21 @@ const constexpr char kCrashpadDatabase[] =
 using DefaultStringAnnotation = crashpad::StringAnnotation<1024>;
 LazyInstance<CrashReporter> sCrashReporter = LAZY_INSTANCE_INIT;
 
+namespace {
+
+constexpr size_t kUploadConsentMaxBytes = 16;
+
+// Crashpad's global AnnotationList retains raw Annotation pointers for the
+// lifetime of the process once SetSize(> 0) is called, so the annotation and
+// its backing buffer use static storage duration and trivial destructors.
+char gUploadConsentValue[kUploadConsentMaxBytes] = {};
+crashpad::Annotation gUploadConsentAnnotation(
+        crashpad::Annotation::Type::kString,
+        kUploadConsentAnnotationName,
+        gUploadConsentValue);
+
+}  // namespace
+
 CrashReporter::CrashReporter() {}
 
 FilePath CrashReporter::databaseDirectory() {
@@ -84,6 +101,26 @@ bool CrashReporter::initialize() {
 
 void CrashReporter::AppendDump(const char* message) {
     passDumpMessage(message);
+}
+
+void CrashReporter::setUploadConsent(CrashConsent::Consent consent) {
+    const std::string_view value = formatUploadConsentForAnnotation(consent);
+    const auto len = static_cast<crashpad::Annotation::ValueSizeType>(
+            std::min(value.size(), sizeof(gUploadConsentValue)));
+    // Clear size_ with release fences around buffer mutation so an
+    // out-of-process crashpad_handler never observes partially updated bytes.
+    gUploadConsentAnnotation.Clear();
+    std::atomic_thread_fence(std::memory_order_release);
+    if (len > 0) {
+        std::memcpy(gUploadConsentValue, value.data(), len);
+    }
+    std::atomic_thread_fence(std::memory_order_release);
+    gUploadConsentAnnotation.SetSize(len);
+}
+
+std::string_view CrashReporter::getUploadConsent() const {
+    return std::string_view(gUploadConsentValue,
+                            gUploadConsentAnnotation.size());
 }
 
 HangDetector& CrashReporter::hangDetector() {
@@ -836,6 +873,137 @@ std::string sanitizeCrashLogMessageForAnnotation(std::string_view message) {
         pos = newline + 1;
     }
     return result;
+}
+
+namespace {
+
+struct EarlyUploadConsentFlags {
+    std::string_view crash_report_mode;
+    bool no_metrics = false;
+    bool metrics_to_console = false;
+    bool metrics_to_file = false;
+    bool metrics_collection = false;
+    bool headless = false;
+};
+
+void applyInlineEarlyConsentFlag(std::string_view name,
+                                 std::string_view value,
+                                 EarlyUploadConsentFlags* flags) {
+    if (name == "crash-report-mode") {
+        flags->crash_report_mode = value;
+    } else if (name == "metrics-to-file") {
+        flags->metrics_to_file = true;
+    }
+}
+
+void applyStandaloneEarlyConsentFlag(std::string_view name,
+                                     const std::vector<std::string_view>& args,
+                                     size_t* index,
+                                     EarlyUploadConsentFlags* flags) {
+    if (name == "crash-report-mode") {
+        if (*index + 1 < args.size() && !looksLikeOptionFlag(args[*index + 1])) {
+            flags->crash_report_mode = args[++(*index)];
+        }
+    } else if (name == "metrics-to-file") {
+        flags->metrics_to_file = true;
+        if (*index + 1 < args.size() && !looksLikeOptionFlag(args[*index + 1])) {
+            ++(*index);
+        }
+    } else if (name == "no-metrics") {
+        flags->no_metrics = true;
+    } else if (name == "metrics-to-console") {
+        flags->metrics_to_console = true;
+    } else if (name == "metrics-collection") {
+        flags->metrics_collection = true;
+    } else if (name == "no-window" || name == "no-qt") {
+        flags->headless = true;
+    }
+}
+
+EarlyUploadConsentFlags parseEarlyUploadConsentFlags(
+        const std::vector<std::string_view>& args,
+        bool no_metrics_env) {
+    EarlyUploadConsentFlags flags;
+    flags.no_metrics = no_metrics_env;
+    if (args.empty()) {
+        return flags;
+    }
+    flags.headless = absl::StrContains(extractBasename(args[0]), "headless");
+    for (size_t i = 1; i < args.size(); ++i) {
+        const std::string_view arg = args[i];
+        if (arg == "-qemu" || arg == "--qemu") {
+            break;
+        }
+        if (!looksLikeOptionFlag(arg)) {
+            continue;
+        }
+        const std::string_view stripped = stripLeadingDashes(arg);
+        const size_t eq = stripped.find('=');
+        if (eq != std::string_view::npos) {
+            applyInlineEarlyConsentFlag(stripped.substr(0, eq),
+                                        stripped.substr(eq + 1), &flags);
+            continue;
+        }
+        applyStandaloneEarlyConsentFlag(stripped, args, &i, &flags);
+    }
+    return flags;
+}
+
+}  // namespace
+
+std::string_view formatUploadConsentForAnnotation(
+        CrashConsent::Consent consent) {
+    switch (consent) {
+        case CrashConsent::Consent::ALWAYS:
+            return "always";
+        case CrashConsent::Consent::ASK:
+            return "ask";
+        case CrashConsent::Consent::NEVER:
+            return "never";
+    }
+    return "never";
+}
+
+CrashConsent::Consent inferEarlyUploadConsent(
+        const std::vector<std::string_view>& args,
+        bool no_metrics_env) {
+    const EarlyUploadConsentFlags flags =
+            parseEarlyUploadConsentFlags(args, no_metrics_env);
+    if (flags.crash_report_mode == "always") {
+        return CrashConsent::Consent::ALWAYS;
+    }
+    if (flags.crash_report_mode == "never" ||
+        flags.crash_report_mode == "disabled") {
+        return CrashConsent::Consent::NEVER;
+    }
+    if (flags.crash_report_mode == "ask") {
+        return flags.headless ? CrashConsent::Consent::NEVER
+                              : CrashConsent::Consent::ASK;
+    }
+    if (flags.no_metrics || flags.metrics_to_console || flags.metrics_to_file) {
+        return CrashConsent::Consent::NEVER;
+    }
+    if (flags.metrics_collection) {
+        return CrashConsent::Consent::ALWAYS;
+    }
+    return CrashConsent::Consent::ASK;
+}
+
+CrashConsent::Consent inferEarlyUploadConsent(int argc,
+                                              const char* const* argv,
+                                              bool no_metrics_env) {
+    if (argc <= 0 || argv == nullptr) {
+        return inferEarlyUploadConsent(std::vector<std::string_view>{},
+                                       no_metrics_env);
+    }
+    std::vector<std::string_view> views;
+    views.reserve(static_cast<size_t>(argc));
+    for (int i = 0; i < argc; ++i) {
+        if (argv[i] != nullptr) {
+            views.emplace_back(argv[i]);
+        }
+    }
+    return inferEarlyUploadConsent(views, no_metrics_env);
 }
 
 }  // namespace crashreport

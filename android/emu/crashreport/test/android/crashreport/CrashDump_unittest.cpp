@@ -25,6 +25,7 @@
 #include "android/base/system/System.h"
 #include "android/crashreport/CrashReporter.h"
 #include "android/crashreport/CrashpadLogSink.h"
+#include "android/crashreport/Uploader.h"
 #include "client/annotation.h"
 #include "client/crash_report_database.h"
 #include "client/settings.h"
@@ -107,10 +108,12 @@ protected:
         return crashDatabase;
     }
 
-    void crash() {
-        std::string executable = System::get()->findBundledExecutable(kCrashMe);
-        dinfo("Running %s", executable);
-        auto proc = Command::create({executable}).inherit().execute();
+    void crash(const std::vector<std::string>& extra_args) {
+        std::vector<std::string> cmd = {
+                System::get()->findBundledExecutable(kCrashMe)};
+        cmd.insert(cmd.end(), extra_args.begin(), extra_args.end());
+        dinfo("Running %s", cmd.front());
+        auto proc = Command::create(cmd).inherit().execute();
         proc->wait_for(500ms);
     }
 
@@ -193,7 +196,8 @@ protected:
         return proc->out()->asString();
     }
 
-    std::vector<CrashReportDatabase::Report> crash_reports() {
+    std::vector<CrashReportDatabase::Report> crash_reports_with_args(
+            const std::vector<std::string>& extra_args) {
         std::vector<CrashReportDatabase::Report> reports = get_all_reports();
 
         std::set<crashpad::UUID> before_uuids;
@@ -201,7 +205,7 @@ protected:
             before_uuids.insert(report.uuid);
         }
 
-        crash();
+        crash(extra_args);
 
         std::vector<CrashReportDatabase::Report> all_reports;
         auto start = std::chrono::high_resolution_clock::now();
@@ -219,6 +223,10 @@ protected:
             }
         }
         return new_reports;
+    }
+
+    std::vector<CrashReportDatabase::Report> crash_reports() {
+        return crash_reports_with_args({});
     }
 
     std::unique_ptr<CrashReportDatabase> mCrashdatabase;
@@ -242,4 +250,52 @@ TEST_F(CrashTest, minidump_has_error_log) {
 
 TEST_F(CrashTest, minidump_is_usable) {
     // TODO: This requires us to binplace all the .sym files ourselves.
+}
+
+TEST_F(CrashTest, opted_out_crash_captures_local_minidump_and_blocks_upload) {
+    auto new_reports = crash_reports_with_args({"-no-metrics"});
+    ASSERT_EQ(new_reports.size(), 1);
+
+    const auto& report = new_reports.at(0);
+    auto dump = GetAnnotationsAsJson(report.file_path).dump();
+    EXPECT_THAT(dump, testing::HasSubstr("\"name\":\"upload_consent\""));
+    EXPECT_THAT(dump, testing::HasSubstr("\"value\":\"never\""));
+    EXPECT_TRUE(
+            android::crashreport::IsMinidumpFileUploadDisallowed(
+                    report.file_path));
+
+    mCrashdatabase->GetSettings()->SetUploadsEnabled(true);
+    mCrashdatabase->RequestUpload(report.uuid);
+    EXPECT_EQ(android::crashreport::ProcessPendingReport(mCrashdatabase.get(),
+                                                         report),
+              android::crashreport::UploadResult::kPermanentFailure);
+
+    CrashReportDatabase::Report updated;
+    ASSERT_EQ(mCrashdatabase->LookUpCrashReport(report.uuid, &updated),
+              CrashReportDatabase::kNoError);
+    EXPECT_FALSE(updated.uploaded);
+}
+
+TEST_F(CrashTest, opted_in_crash_records_always_upload_consent) {
+    auto new_reports = crash_reports_with_args({"-metrics-collection"});
+    ASSERT_EQ(new_reports.size(), 1);
+
+    const auto& report = new_reports.at(0);
+    auto dump = GetAnnotationsAsJson(report.file_path).dump();
+    EXPECT_THAT(dump, testing::HasSubstr("\"name\":\"upload_consent\""));
+    EXPECT_THAT(dump, testing::HasSubstr("\"value\":\"always\""));
+    EXPECT_FALSE(
+            android::crashreport::IsMinidumpFileUploadDisallowed(
+                    report.file_path));
+}
+
+TEST_F(CrashTest, missing_minidump_path_is_not_marked_disallowed) {
+    const ::base::FilePath missing_path(
+            PathUtils::asUnicodePath(
+                    android::base::pj(System::get()->getTempDir(),
+                                      "nonexistent-upload-consent-test.dmp")
+                            .data())
+                    .c_str());
+    EXPECT_FALSE(
+            android::crashreport::IsMinidumpFileUploadDisallowed(missing_path));
 }

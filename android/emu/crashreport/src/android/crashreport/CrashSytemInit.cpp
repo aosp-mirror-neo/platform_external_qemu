@@ -142,6 +142,7 @@ public:
               System::get()->getCurrentProcessId());
 
         auto collect = mConsentProvider->consentRequired();
+        CrashReporter::get()->setUploadConsent(collect);
         bool areUploadsEnabled = (collect == CrashConsent::Consent::ALWAYS);
         if (mDatabase && areUploadsEnabled) {
             dinfo("Crash reports will be automatically uploaded to: %s",
@@ -160,6 +161,13 @@ public:
 
         for (const auto& report : reports) {
             if (!report.uploaded) {
+                if (IsMinidumpFileUploadDisallowed(report.file_path)) {
+                    dinfo("Skipping upload of crashreport %s (%s=never); "
+                          "keeping local minidump for debugging.",
+                          report.uuid.ToString().c_str(),
+                          kUploadConsentAnnotationName);
+                    continue;
+                }
                 auto status = mConsentProvider->requestConsent(report);
                 switch (status) {
                     case CrashConsent::ReportAction::UPLOAD_REMOVE: {
@@ -287,6 +295,10 @@ bool crashhandler_init(int argc, char** argv) {
     }
 
     const auto reporter = android::crashreport::CrashReporter::get();
+    reporter->setUploadConsent(
+            android::crashreport::inferEarlyUploadConsent(
+                    argc, argv,
+                    System::get()->envTest("ANDROID_EMULATOR_NO_METRICS")));
 
     // Make sure we don't report any hangs until all related loopers
     // actually get started.
