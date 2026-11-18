@@ -44,6 +44,8 @@ namespace crashreport {
 
 using crashpad::Annotation;
 
+inline constexpr char kUploadConsentAnnotationName[] = "upload_consent";
+
 // Class CrashReporter is a singleton class that wraps breakpad OOP crash
 // client.
 // It provides functions to attach to a crash server and to wait for a crash
@@ -98,6 +100,12 @@ public:
     // Aks consent for every entry, and upload if requested.
     void uploadEntries();
 
+    // Records the session's crash upload consent ("always", "ask", or "never")
+    // in a live Crashpad string annotation so every captured minidump carries
+    // its session's upload eligibility.
+    void setUploadConsent(CrashConsent::Consent consent);
+    std::string_view getUploadConsent() const;
+
     HangDetector& hangDetector();
 
     bool active() const { return mInitialized; }
@@ -141,6 +149,23 @@ std::string sanitizeVulkanIcdForCrashAnnotation(std::string_view vk_icd);
 // paths, custom snapshot/AVD names, and TURN configuration credentials while
 // preserving source file basenames and diagnostic text.
 std::string sanitizeCrashLogMessageForAnnotation(std::string_view message);
+
+// Formats a CrashConsent::Consent value into its canonical "upload_consent"
+// minidump annotation string ("always", "ask", or "never"). Out-of-range enum
+// values fail closed to "never".
+std::string_view formatUploadConsentForAnnotation(
+        CrashConsent::Consent consent);
+
+// Infers early startup crash-upload consent from command-line flags and
+// environment state before full metrics and UI initialization have run, so
+// crashes occurring prior to upload_crashes() still record accurate
+// upload_consent annotations.
+CrashConsent::Consent inferEarlyUploadConsent(
+        const std::vector<std::string_view>& args,
+        bool no_metrics_env);
+CrashConsent::Consent inferEarlyUploadConsent(int argc,
+                                              const char* const* argv,
+                                              bool no_metrics_env);
 
 }  // namespace crashreport
 }  // namespace android
