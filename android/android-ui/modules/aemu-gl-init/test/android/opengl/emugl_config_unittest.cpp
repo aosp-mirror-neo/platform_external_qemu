@@ -699,6 +699,77 @@ TEST(EmuglConfig, setupEnv) {
     }
 }
 
+TEST(EmuglConfig, setupEnvLavapipeX11NoShm) {
+    TestSystem testSys("foo", System::kProgramBitness, "/");
+    TestTempDir* myDir = testSys.getTempRoot();
+    myDir->makeSubDir(System::get()->getLauncherDirectory().c_str());
+    makeLibSubDir(myDir, "");
+
+    makeSwAngleSubDirAndFiles(myDir);
+    makeSwiftshaderSubDirAndFiles(myDir);
+
+    {
+        // Lavapipe on X11: the SHM present path is disabled.
+        System::get()->envSet("DISPLAY", ":0");
+        System::get()->envSet("MESA_VK_WSI_DEBUG", "");
+
+        EmuglConfig config = {};
+        snprintf(config.gles_backend, sizeof(config.gles_backend), "swangle");
+        snprintf(config.vulkan_backend, sizeof(config.vulkan_backend), "lavapipe");
+
+        emuglConfig_setupEnv(&config);
+
+#if defined(__linux__)
+        EXPECT_STREQ("noshm",
+                     System::get()->envGet("MESA_VK_WSI_DEBUG").c_str());
+#else
+        EXPECT_STREQ("", System::get()->envGet("MESA_VK_WSI_DEBUG").c_str());
+#endif
+    }
+
+    {
+        // A user-provided MESA_VK_WSI_DEBUG is not overridden.
+        System::get()->envSet("DISPLAY", ":0");
+        System::get()->envSet("MESA_VK_WSI_DEBUG", "sw");
+
+        EmuglConfig config = {};
+        snprintf(config.gles_backend, sizeof(config.gles_backend), "swangle");
+        snprintf(config.vulkan_backend, sizeof(config.vulkan_backend), "lavapipe");
+
+        emuglConfig_setupEnv(&config);
+
+        EXPECT_STREQ("sw", System::get()->envGet("MESA_VK_WSI_DEBUG").c_str());
+    }
+
+    {
+        // Without DISPLAY (no X11 session), nothing is set.
+        System::get()->envSet("DISPLAY", "");
+        System::get()->envSet("MESA_VK_WSI_DEBUG", "");
+
+        EmuglConfig config = {};
+        snprintf(config.gles_backend, sizeof(config.gles_backend), "swangle");
+        snprintf(config.vulkan_backend, sizeof(config.vulkan_backend), "lavapipe");
+
+        emuglConfig_setupEnv(&config);
+
+        EXPECT_STREQ("", System::get()->envGet("MESA_VK_WSI_DEBUG").c_str());
+    }
+
+    {
+        // Host vulkan on X11: nothing is set.
+        System::get()->envSet("DISPLAY", ":0");
+        System::get()->envSet("MESA_VK_WSI_DEBUG", "");
+
+        EmuglConfig config = {};
+        snprintf(config.gles_backend, sizeof(config.gles_backend), "host");
+        snprintf(config.vulkan_backend, sizeof(config.vulkan_backend), "host");
+
+        emuglConfig_setupEnv(&config);
+
+        EXPECT_STREQ("", System::get()->envGet("MESA_VK_WSI_DEBUG").c_str());
+    }
+}
+
 TEST(EmuglConfig, getRenderer) {
     EXPECT_EQ(SELECTED_RENDERER_HOST, emuglConfig_get_renderer("host"));
     EXPECT_EQ(SELECTED_RENDERER_HOST, emuglConfig_get_renderer("on"));
