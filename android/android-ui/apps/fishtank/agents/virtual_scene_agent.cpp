@@ -68,5 +68,34 @@ const QAndroidVirtualSceneAgent sFishtankQAndroidVirtualSceneAgent = {
                             "QAndroidVirtualSceneAgent.enumerateWebcams(opaque: %p, cb: %p)",
                             opaque, cb);
                 },
+        .getAnimationInfo =
+                [](const char* scene, VirtualSceneAnimationInfo* outInfo) {
+                    NOT_IMPLEMENTED(
+                            "QAndroidVirtualSceneAgent.getAnimationInfo(scene: %s, outInfo: %p)",
+                            scene, outInfo);
+                    return false;
+                },
+        .updateAnimationInfo =
+                [](const char* scene,
+                   const VirtualSceneAnimationUpdate* update) {
+                    NOT_IMPLEMENTED(
+                            "QAndroidVirtualSceneAgent.updateAnimationInfo(scene: %s, update: %p)",
+                            scene, update);
+                    return false;
+                },
+        .getAnimationInfoEventListener = []() -> void* {
+            NOT_IMPLEMENTED(
+                    "QAndroidVirtualSceneAgent.getAnimationInfoEventListener");
+            return nullptr;
+        },
+        .reloadEnvironmentWithAnimationState =
+                [](const char* environmentData,
+                   const VirtualSceneAnimationUpdate* initialAnimation) {
+                    NOT_IMPLEMENTED(
+                            "QAndroidVirtualSceneAgent.reloadEnvironmentWithAnimationState("
+                            "environmentData: %s, initialAnimation: %p)",
+                            environmentData, initialAnimation);
+                    return false;
+                },
 
 };

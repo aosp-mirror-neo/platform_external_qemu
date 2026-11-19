@@ -88,6 +88,7 @@ public:
             android::featurecontrol::Feature feature);
     void initProto();
     void saveEnabledFeatures();
+    void saveVirtualSceneState();
     bool writeSnapshotToDisk();
     bool isCompatibleWithCurrentFeatures();
     bool isLoaded();

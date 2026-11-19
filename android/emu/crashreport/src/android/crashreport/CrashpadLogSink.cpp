@@ -10,6 +10,7 @@
 // GNU General Public License for more details.
 #include "android/crashreport/CrashpadLogSink.h"
 #include "android/base/logging/LogRegistry.h"
+#include "android/crashreport/CrashReporter.h"
 #include "android/crashreport/SimpleStringAnnotation.h"
 
 #include "absl/base/macros.h"
@@ -53,7 +54,7 @@ void CrashpadLogSink::Send(const absl::LogEntry& entry) {
         case absl::LogSeverity::kError:
         case absl::LogSeverity::kFatal:
         default:
-            mOutputStream << msg;
+            mOutputStream << sanitizeCrashLogMessageForAnnotation(msg);
             mOutputStream.flush();
     }
 }

@@ -25,10 +25,11 @@
 
 #include "OpenGLESDispatch/OpenGLDispatchLoader.h"
 #include "Renderer.h"
+#include "TestUtils.h"
 #include "aemu/base/Debug.h"
 #include "aemu/base/files/PathUtils.h"
 #include "android/base/system/System.h"
-#include "TestUtils.h"
+#include "android/base/testing/TestSystem.h"
 
 using namespace android::base;
 using namespace android::ver;
@@ -357,5 +358,183 @@ TEST_P(PosterSideBySideTest, PosterSideBySide) {
 INSTANTIATE_TEST_SUITE_P(PosterSideBySide,
                          PosterSideBySideTest,
                          ::testing::Values("vulkan", "gles"));
+
+TEST(SceneVideoSeekTest, CatchUpAndBackwardSeek) {
+    setupTestLibraryPaths();
+    std::vector<std::filesystem::path> resourcePaths = {
+            PathUtils::join(System::get()->getProgramDirectory(), "resources"),
+            System::get()->getProgramDirectory()};
+    std::filesystem::path vulkanDir = PathUtils::join(
+            System::get()->getProgramDirectory(), "lib64", "vulkan");
+
+    ASSERT_TRUE(ver_initialize(
+            resourcePaths, (const void*)LazyLoadedEGLDispatch::get(),
+            (const void*)LazyLoadedGLESv2Dispatch::get(), vulkanDir));
+
+    VerSceneConfig videoCfg(VerSceneConfig::Mode::VideoFile,
+                            VerSceneConfig::defaultArgumentForMode(
+                                    VerSceneConfig::Mode::VideoFile));
+    VerSceneHandle videoScene = ver_create_scene(videoCfg);
+    ASSERT_NE(videoScene, (VerSceneHandle)VER_INVALID_HANDLE);
+    ver_scene_load_user_resources(videoScene, []() {});
+
+    VerRenderViewHandle view = ver_create_render_view();
+    ASSERT_NE(view, (VerRenderViewHandle)VER_INVALID_HANDLE);
+
+    // 1. Decode initial frame at 0 us.
+    ver_scene_set_frame_time_us(videoScene, 0);
+    ver_scene_update(videoScene, false);
+    const uint64_t hashAt0 =
+            ver_scene_get_version_hash_for_view(videoScene, view);
+
+    // 2. Forward seek to 200 ms catches up to the target frame.
+    ver_scene_set_frame_time_us(videoScene, 200'000);
+    ver_scene_update(videoScene, false);
+    const uint64_t hashAt200ms =
+            ver_scene_get_version_hash_for_view(videoScene, view);
+    EXPECT_NE(hashAt200ms, hashAt0);
+
+    // 3. Sub-frame backward step within the current frame interval does not
+    // trigger a redundant backward seek and re-decode.
+    ver_scene_set_frame_time_us(videoScene, 199'000);
+    ver_scene_update(videoScene, false);
+    EXPECT_EQ(ver_scene_get_version_hash_for_view(videoScene, view),
+              hashAt200ms);
+
+    // 4. Backward seek across frame boundary to 50 ms seeks and catches up to
+    // the earlier target frame.
+    ver_scene_set_frame_time_us(videoScene, 50'000);
+    ver_scene_update(videoScene, false);
+    const uint64_t hashAt50ms =
+            ver_scene_get_version_hash_for_view(videoScene, view);
+    EXPECT_NE(hashAt50ms, hashAt200ms);
+
+    // Advancing to 60 ms stays within the same 33.3–66.7 ms frame interval,
+    // verifying that the backward seek caught up to the 50 ms frame rather
+    // than stopping at the keyframe at 0 us.
+    ver_scene_set_frame_time_us(videoScene, 60'000);
+    ver_scene_update(videoScene, false);
+    EXPECT_EQ(ver_scene_get_version_hash_for_view(videoScene, view),
+              hashAt50ms);
+
+    // 5. Seeking to/past the end of the video retains the final decoded frame
+    // at EOF.
+    ver_scene_set_frame_time_us(videoScene, 60'000'000);
+    ver_scene_update(videoScene, false);
+    const uint64_t hashAtEof =
+            ver_scene_get_version_hash_for_view(videoScene, view);
+    EXPECT_NE(hashAtEof, hashAt50ms);
+
+    // Subsequent updates past EOF reuse the retained final frame without
+    // re-decoding.
+    ver_scene_set_frame_time_us(videoScene, 65'000'000);
+    ver_scene_update(videoScene, false);
+    EXPECT_EQ(ver_scene_get_version_hash_for_view(videoScene, view), hashAtEof);
+
+    // 6. Seeking backward from EOF to 0 decodes the first frame rather than
+    // staying wedged on the EOF frame.
+    ver_scene_set_frame_time_us(videoScene, 0);
+    ver_scene_update(videoScene, false);
+    EXPECT_NE(ver_scene_get_version_hash_for_view(videoScene, view), hashAtEof);
+
+    ver_destroy_render_view(view);
+    ver_destroy_scene(videoScene);
+    ver_cleanup();
+}
+
+TEST(ScenePlaybackSpeedTest, VariableAndNegativePlaybackSpeed) {
+    setupTestLibraryPaths();
+    std::vector<std::filesystem::path> resourcePaths = {
+            PathUtils::join(System::get()->getProgramDirectory(), "resources"),
+            System::get()->getProgramDirectory()};
+    std::filesystem::path vulkanDir = PathUtils::join(
+            System::get()->getProgramDirectory(), "lib64", "vulkan");
+
+    ASSERT_TRUE(ver_initialize(
+            resourcePaths, (const void*)LazyLoadedEGLDispatch::get(),
+            (const void*)LazyLoadedGLESv2Dispatch::get(), vulkanDir));
+
+    // 1. Scene without finite duration: forward, fractional negative, zero,
+    // and clamp at 0 on reverse.
+    {
+        VerSceneConfig colorCfg(VerSceneConfig::Mode::Color, "#112233");
+        VerSceneHandle colorScene = ver_create_scene(colorCfg);
+        ASSERT_NE(colorScene, (VerSceneHandle)VER_INVALID_HANDLE);
+        ver_scene_load_user_resources(colorScene, []() {});
+        EXPECT_EQ(ver_scene_get_animation_length_us(colorScene), 0u);
+        EXPECT_FLOAT_EQ(ver_scene_get_playback_speed(colorScene), 1.0f);
+
+        TestSystem testSys("", System::kProgramBitness);
+        testSys.setUnixTimeUs(1'000'000);
+        ver_scene_set_frame_time_us(colorScene, 100'000);
+
+        // +2.0x over 50 ms -> +100 ms (200,000 us)
+        ver_scene_set_playback_speed(colorScene, 2.0f);
+        EXPECT_FLOAT_EQ(ver_scene_get_playback_speed(colorScene), 2.0f);
+        testSys.setUnixTimeUs(1'050'000);
+        ver_scene_update(colorScene, true);
+        EXPECT_EQ(ver_scene_get_frame_time_us(colorScene), 200'000u);
+
+        // -1.5x over two 33,333 us ticks -> -49,999 us per tick
+        ver_scene_set_playback_speed(colorScene, -1.5f);
+        EXPECT_FLOAT_EQ(ver_scene_get_playback_speed(colorScene), -1.5f);
+        testSys.setUnixTimeUs(1'083'333);
+        ver_scene_update(colorScene, true);
+        EXPECT_EQ(ver_scene_get_frame_time_us(colorScene), 150'001u);
+
+        testSys.setUnixTimeUs(1'116'666);
+        ver_scene_update(colorScene, true);
+        EXPECT_EQ(ver_scene_get_frame_time_us(colorScene), 100'002u);
+
+        // 0.0x leaves frame time unchanged (and normalizes -0.0f to 0.0f)
+        ver_scene_set_playback_speed(colorScene, -0.0f);
+        EXPECT_FLOAT_EQ(ver_scene_get_playback_speed(colorScene), 0.0f);
+        testSys.setUnixTimeUs(1'200'000);
+        ver_scene_update(colorScene, true);
+        EXPECT_EQ(ver_scene_get_frame_time_us(colorScene), 100'002u);
+
+        // Rewinding past 0 saturates at 0 without unsigned underflow
+        ver_scene_set_playback_speed(colorScene, -1.0f);
+        testSys.setUnixTimeUs(1'500'000);
+        ver_scene_update(colorScene, true);
+        EXPECT_EQ(ver_scene_get_frame_time_us(colorScene), 0u);
+
+        ver_destroy_scene(colorScene);
+    }
+
+    // 2. Finite-duration video scene: reverse playback wraps modulo duration.
+    {
+        VerSceneConfig videoCfg(VerSceneConfig::Mode::VideoFile,
+                                VerSceneConfig::defaultArgumentForMode(
+                                        VerSceneConfig::Mode::VideoFile));
+        VerSceneHandle videoScene = ver_create_scene(videoCfg);
+        ASSERT_NE(videoScene, (VerSceneHandle)VER_INVALID_HANDLE);
+        ver_scene_load_user_resources(videoScene, []() {});
+        const uint64_t durationUs =
+                ver_scene_get_animation_length_us(videoScene);
+        ASSERT_GT(durationUs, 500'000u);
+
+        TestSystem testSys("", System::kProgramBitness);
+        testSys.setUnixTimeUs(2'000'000);
+        ver_scene_set_frame_time_us(videoScene, 50'000);
+
+        // Rewind 100 ms from 50 ms -> wraps to (duration - 50 ms)
+        ver_scene_set_playback_speed(videoScene, -1.0f);
+        testSys.setUnixTimeUs(2'100'000);
+        ver_scene_update(videoScene, true);
+        EXPECT_EQ(ver_scene_get_frame_time_us(videoScene),
+                  durationUs - 50'000u);
+
+        // Advance 100 ms forward -> wraps back to 50 ms
+        ver_scene_set_playback_speed(videoScene, 1.0f);
+        testSys.setUnixTimeUs(2'200'000);
+        ver_scene_update(videoScene, true);
+        EXPECT_EQ(ver_scene_get_frame_time_us(videoScene), 50'000u);
+
+        ver_destroy_scene(videoScene);
+    }
+
+    ver_cleanup();
+}
 
 }  // namespace

@@ -660,7 +660,7 @@ std::vector<std::pair<std::string, std::string>> getUserspaceBootProperties(
     }
 
     if (androidbootLogcatProp) {
-        if (opts->logcat) {
+        if (opts->logcat && opts->logcat[0] != '\0') {
             std::string param = opts->logcat;
 
             // Replace any space with a comma.
@@ -679,8 +679,10 @@ std::vector<std::pair<std::string, std::string>> getUserspaceBootProperties(
                     ',');
 
             params.push_back({androidbootLogcatProp, param});
-        } else {
+        } else if (opts->logcat_output && opts->logcat_output[0] != '\0') {
             params.push_back({androidbootLogcatProp, "*:V"});
+        } else {
+            params.push_back({androidbootLogcatProp, "*:S"});
         }
     }
 

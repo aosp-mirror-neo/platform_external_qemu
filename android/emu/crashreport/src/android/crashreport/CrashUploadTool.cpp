@@ -333,6 +333,14 @@ static bool UploadCrashReports(
 
     for (const auto& report : reports) {
         if (!report.uploaded) {
+            if (android::crashreport::IsMinidumpFileUploadDisallowed(
+                        report.file_path)) {
+                printf("Skipping report %s (%s=never); inspect locally with "
+                       "'crashreport -d' or erase with 'crashreport -e'\n",
+                       report.uuid.ToString().c_str(),
+                       android::crashreport::kUploadConsentAnnotationName);
+                continue;
+            }
             crashDatabase->GetSettings()->SetUploadsEnabled(true);
             crashDatabase->RequestUpload(report.uuid);
             android::crashreport::ProcessPendingReport(crashDatabase.get(),

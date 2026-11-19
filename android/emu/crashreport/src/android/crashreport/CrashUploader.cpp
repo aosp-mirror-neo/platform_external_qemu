@@ -14,15 +14,20 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <utility>
 
 #include "android/crashreport/CrashConsent.h"
+#include "android/crashreport/CrashReporter.h"
 #include "android/crashreport/Uploader.h"
 #include "base/logging.h"
 #include "base/strings/stringprintf.h"
+#include "client/annotation.h"
 #include "client/crash_report_database.h"
 #include "handler/minidump_to_upload_parameters.h"
 #include "snapshot/minidump/process_snapshot_minidump.h"
+#include "snapshot/module_snapshot.h"
+#include "snapshot/process_snapshot.h"
 #include "util/file/file_io.h"
 #include "util/file/file_reader.h"
 #include "util/misc/metrics.h"
@@ -55,6 +60,72 @@ using crashpad::ProcessSnapshotMinidump;
 namespace android {
 namespace crashreport {
 
+namespace {
+
+bool IsConsentValueDisallowed(std::string_view value) {
+    return value != "always" && value != "ask";
+}
+
+bool HasDisallowedConsentInMap(
+        const std::map<std::string, std::string>& annotations) {
+    const auto it = annotations.find(kUploadConsentAnnotationName);
+    return it != annotations.end() && IsConsentValueDisallowed(it->second);
+}
+
+bool HasDisallowedConsentInModule(const crashpad::ModuleSnapshot& module) {
+    if (HasDisallowedConsentInMap(module.AnnotationsSimpleMap())) {
+        return true;
+    }
+    for (const crashpad::AnnotationSnapshot& annotation :
+         module.AnnotationObjects()) {
+        if (annotation.type !=
+                    static_cast<uint16_t>(crashpad::Annotation::Type::kString) ||
+            annotation.name != kUploadConsentAnnotationName) {
+            continue;
+        }
+        const std::string_view value(
+                reinterpret_cast<const char*>(annotation.value.data()),
+                annotation.value.size());
+        if (IsConsentValueDisallowed(value)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool IsMinidumpUploadDisallowed(const crashpad::ProcessSnapshot& snapshot) {
+    if (HasDisallowedConsentInMap(snapshot.AnnotationsSimpleMap())) {
+        return true;
+    }
+    for (const crashpad::ModuleSnapshot* module : snapshot.Modules()) {
+        if (module != nullptr && HasDisallowedConsentInModule(*module)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void LogUploadBlockedByConsent(const crashpad::UUID& uuid) {
+    LOG(INFO) << "Skipping upload for crash report " << uuid.ToString()
+              << ": minidump " << kUploadConsentAnnotationName
+              << " annotation disallows upload; inspect locally with "
+                 "'crashreport -d' or erase with 'crashreport -e'.";
+}
+
+}  // namespace
+
+bool IsMinidumpFileUploadDisallowed(const ::base::FilePath& minidump_path) {
+    FileReader reader;
+    if (!reader.Open(minidump_path)) {
+        return false;
+    }
+    ProcessSnapshotMinidump snapshot;
+    if (!snapshot.Initialize(&reader)) {
+        return false;
+    }
+    return IsMinidumpUploadDisallowed(snapshot);
+}
+
 static UploadResult UploadReport(
         const CrashReportDatabase::UploadReport* report,
         std::string* response_body) {
@@ -73,6 +144,10 @@ static UploadResult UploadReport(
     // what to do with it.
     ProcessSnapshotMinidump minidump_process_snapshot;
     if (minidump_process_snapshot.Initialize(reader)) {
+        if (IsMinidumpUploadDisallowed(minidump_process_snapshot)) {
+            LogUploadBlockedByConsent(report->uuid);
+            return UploadResult::kPermanentFailure;
+        }
         parameters = BreakpadHTTPFormParametersFromMinidump(
                 &minidump_process_snapshot);
     }
@@ -154,6 +229,14 @@ static UploadResult UploadReport(
 
 UploadResult ProcessPendingReport(CrashReportDatabase* database_,
                                   const CrashReportDatabase::Report& report) {
+    if (IsMinidumpFileUploadDisallowed(report.file_path)) {
+        LogUploadBlockedByConsent(report.uuid);
+        database_->SkipReportUpload(
+                report.uuid,
+                crashpad::Metrics::CrashSkippedReason::kUploadsDisabled);
+        return UploadResult::kPermanentFailure;
+    }
+
 #ifdef __APPLE__
     crashpad::RecordFileLimitAnnotation();
 #endif

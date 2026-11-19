@@ -333,9 +333,14 @@ static int getSavedChargeLevel() {
     }
 }
 
+static bool isGlassesAvd() {
+    AvdInfo* avd = getConsoleAgents()->settings->avdInfo();
+    return avd && avdInfo_getAvdFlavor(avd) == AVD_GLASSES;
+}
+
 static BatteryCharger getSavedCharger() {
     AvdInfo* avd = getConsoleAgents()->settings->avdInfo();
-    bool isGlasses = avd && avdInfo_getAvdFlavor(avd) == AVD_GLASSES;
+    const bool isGlasses = isGlassesAvd();
     const char* avdPath = path_getAvdContentPath(
             getConsoleAgents()->settings->hw()->avd_name);
     if (avdPath) {
@@ -392,9 +397,13 @@ static BatteryHealth getSavedHealth() {
 
 static BatteryStatus getSavedStatus() {
     BatteryCharger batteryCharger = getSavedCharger();
-    BatteryStatus defaultBatteryStatus = (batteryCharger == BATTERY_CHARGER_AC)
-                                                 ? BATTERY_STATUS_CHARGING
-                                                 : BATTERY_STATUS_NOT_CHARGING;
+    BatteryStatus defaultBatteryStatus = BATTERY_STATUS_NOT_CHARGING;
+    if (batteryCharger == BATTERY_CHARGER_AC) {
+        const bool isFullGlasses =
+                isGlassesAvd() && getSavedChargeLevel() == 100;
+        defaultBatteryStatus =
+                isFullGlasses ? BATTERY_STATUS_FULL : BATTERY_STATUS_CHARGING;
+    }
 
     const char* avdPath = path_getAvdContentPath(
             getConsoleAgents()->settings->hw()->avd_name);

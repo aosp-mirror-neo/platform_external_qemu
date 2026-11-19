@@ -19,10 +19,13 @@
 #include <string>
 
 #include <algorithm>      // for find_if, remove_if
+#include <cmath>          // for isfinite
 #include <fstream>        // for operator<<, ost...
 #include <functional>     // for __base
 #include <iterator>       // for end
 #include <memory>         // for unique_ptr
+#include <optional>
+#include <sstream>
 #include <string_view>
 #include <type_traits>    // for decay<>::type
 #include <unordered_set>  // for unordered_set<>...
@@ -445,7 +448,8 @@ struct {
 // Bump kVersionBase for incompatible changes on the emulator side.
 // History:
 //   87 -> 88: gfxstream framebuffer version moved into bits [30..22].
-static constexpr int kVersionBase = 88;
+//   88 -> 89: virtual environment scene state added to snapshot.
+static constexpr int kVersionBase = 89;
 static_assert(kVersionBase < (1 << 12), "Base version number is too high.");
 
 static constexpr int kGfxstreamVersion =
@@ -529,6 +533,50 @@ void Snapshot::saveEnabledFeatures() {
     }
 }
 
+void Snapshot::saveVirtualSceneState() {
+    if (!getConsoleAgents()->virtual_scene) {
+        return;
+    }
+    auto vs = getConsoleAgents()->virtual_scene;
+    const AvdInfo* avdInfo = getConsoleAgents()->settings
+                                     ? getConsoleAgents()->settings->avdInfo()
+                                     : nullptr;
+    const auto* envIni = avdInfo ? reinterpret_cast<const IniFile*>(
+                                           avdInfo_getEnvironmentIni(avdInfo))
+                                 : nullptr;
+    VirtualSceneAnimationInfo animInfo = {};
+    const bool hasAnimInfo =
+            vs->getAnimationInfo &&
+            vs->getAnimationInfo("environment", &animInfo) &&
+            animInfo.state != VIRTUAL_SCENE_ANIMATION_STATE_UNKNOWN &&
+            animInfo.durationUs > 0;
+    if (!envIni && !hasAnimInfo) {
+        return;
+    }
+
+    auto* virtualScenePb = mSnapshotPb.mutable_virtual_environment_scene();
+    if (envIni) {
+        std::ostringstream os;
+        for (const auto& key : *envIni) {
+            os << key << " = "
+               << IniFile::makeValidValue(envIni->getString(key, "")) << '\n';
+        }
+        virtualScenePb->set_environment_ini(os.str());
+    }
+    if (hasAnimInfo) {
+        auto& animation =
+                (*virtualScenePb->mutable_animation_states())["environment"];
+        using SnapshotAnimState =
+                emulator_snapshot::VirtualEnvironmentScene::AnimationState;
+        animation.set_state(
+                animInfo.state == VIRTUAL_SCENE_ANIMATION_STATE_PLAYING
+                        ? SnapshotAnimState::STATE_PLAYING
+                        : SnapshotAnimState::STATE_PAUSED);
+        animation.set_playback_speed(animInfo.playbackSpeed);
+        animation.set_playback_position_us(animInfo.playbackPositionUs);
+    }
+}
+
 base::Optional<Snapshot> Snapshot::getSnapshotById(std::string id) {
     std::vector<Snapshot> snapshots = getExistingSnapshots();
     auto snapshot =
@@ -580,6 +628,8 @@ bool Snapshot::save() {
         getConsoleAgents()->settings->guest_data_partition_mounted());
     mSnapshotPb.set_rotation(
             int(Snapshotter::get().windowAgent().getRotation()));
+
+    saveVirtualSceneState();
 
     mSnapshotPb.set_invalid_loads(mInvalidLoads);
     mSnapshotPb.set_successful_loads(mSuccessfulLoads);
@@ -996,6 +1046,62 @@ bool Snapshot::load() {
     }
     if (resizableEnabled() && mSnapshotPb.has_resizable_display()) {
         Snapshotter::get().windowAgent().changeResizableDisplay(mSnapshotPb.resizable_display());
+    }
+
+    // Restore Virtual Environment Scene state
+    if (getConsoleAgents()->virtual_scene &&
+        mSnapshotPb.has_virtual_environment_scene()) {
+        auto vs = getConsoleAgents()->virtual_scene;
+        const auto& virtualScenePb = mSnapshotPb.virtual_environment_scene();
+
+        std::optional<VirtualSceneAnimationUpdate> animUpdate;
+        const auto& states = virtualScenePb.animation_states();
+        if (auto it = states.find("environment"); it != states.end()) {
+            const auto& animation = it->second;
+            using SnapshotAnimState =
+                    emulator_snapshot::VirtualEnvironmentScene::AnimationState;
+            VirtualSceneAnimationUpdate update = {};
+            if (animation.has_state() &&
+                animation.state() != SnapshotAnimState::STATE_UNKNOWN) {
+                update.hasState = true;
+                update.state =
+                        animation.state() == SnapshotAnimState::STATE_PLAYING
+                                ? VIRTUAL_SCENE_ANIMATION_STATE_PLAYING
+                                : VIRTUAL_SCENE_ANIMATION_STATE_PAUSED;
+            }
+            if (animation.has_playback_speed() &&
+                std::isfinite(animation.playback_speed())) {
+                update.hasPlaybackSpeed = true;
+                update.playbackSpeed = animation.playback_speed();
+            }
+            if (animation.has_playback_position_us()) {
+                update.hasPlaybackPositionUs = true;
+                update.playbackPositionUs = animation.playback_position_us();
+            }
+            if (update.hasState || update.hasPlaybackSpeed ||
+                update.hasPlaybackPositionUs) {
+                animUpdate = update;
+            }
+        }
+
+        if (virtualScenePb.has_environment_ini()) {
+            const VirtualSceneAnimationUpdate* updatePtr =
+                    animUpdate ? &*animUpdate : nullptr;
+            if (vs->reloadEnvironmentWithAnimationState) {
+                vs->reloadEnvironmentWithAnimationState(
+                        virtualScenePb.environment_ini().c_str(), updatePtr);
+            } else {
+                if (vs->reloadEnvironment) {
+                    vs->reloadEnvironment(
+                            virtualScenePb.environment_ini().c_str());
+                }
+                if (updatePtr && vs->updateAnimationInfo) {
+                    vs->updateAnimationInfo("environment", updatePtr);
+                }
+            }
+        } else if (animUpdate && vs->updateAnimationInfo) {
+            vs->updateAnimationInfo("environment", &*animUpdate);
+        }
     }
 
     return true;

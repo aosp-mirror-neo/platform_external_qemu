@@ -21,9 +21,6 @@ if(LINUX_X86_64)
       # Loader (for real)
       "${PREBUILT_ROOT}/libvulkan.so>lib64/vulkan/libvulkan.so"
       "${PREBUILT_ROOT}/libvulkan.so>lib64/vulkan/libvulkan.so.1"
-      # Swiftshader
-      "${PREBUILT_ROOT}/icds/libvk_swiftshader.so>lib64/vulkan/libvk_swiftshader.so"
-      "${PREBUILT_ROOT}/icds/vk_swiftshader_icd.json>lib64/vulkan/vk_swiftshader_icd.json"
       # Lavapipe
       "${PREBUILT_ROOT}/icds/libvulkan_lvp.so>lib64/vulkan/libvulkan_lvp.so"
       "${PREBUILT_ROOT}/icds/lvp_icd.json>lib64/vulkan/lvp_icd.json"
@@ -56,9 +53,6 @@ elseif(DARWIN_X86_64 OR DARWIN_AARCH64)
   set(VULKAN_DEPENDENCIES
       # Vulkan Loader
       "${PREBUILT_ROOT}/libvulkan.dylib>lib64/vulkan/libvulkan.dylib"
-      # Swiftshader
-      "${PREBUILT_ROOT}/icds/libvk_swiftshader.dylib>lib64/vulkan/libvk_swiftshader.dylib"
-      "${PREBUILT_ROOT}/icds/vk_swiftshader_icd.json>lib64/vulkan/vk_swiftshader_icd.json"
       # Lavapipe
       "${PREBUILT_ROOT}/icds/libvulkan_lvp.dylib>lib64/vulkan/libvulkan_lvp.dylib"
       "${PREBUILT_ROOT}/icds/lvp_icd.json>lib64/vulkan/lvp_icd.json"
@@ -103,9 +97,6 @@ elseif(WINDOWS)
       # Lavapipe
       "${PREBUILT_ROOT}/icds/libvulkan_lvp.dll>lib64/vulkan/libvulkan_lvp.dll"
       "${PREBUILT_ROOT}/icds/lvp_icd.json>lib64/vulkan/lvp_icd.json"
-      # Swiftshader
-      "${PREBUILT_ROOT}/icds/vk_swiftshader.dll>lib64/vulkan/vk_swiftshader.dll"
-      "${PREBUILT_ROOT}/icds/vk_swiftshader_icd.json>lib64/vulkan/vk_swiftshader_icd.json"
       # for translating shaders to SPIRV
       "${PREBUILT_ROOT}/glslangValidator.exe>lib64/vulkan/glslangValidator.exe"
       # Validation layer

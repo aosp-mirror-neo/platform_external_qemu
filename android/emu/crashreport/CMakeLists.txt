@@ -173,6 +173,7 @@ else()
          android-emu-base-headers
          android-emu-base-process
          android-emu-crashreport
+         android-emu-crashreport-uploader
          android-emu-test-launcher
          android-emu-utils
          breakpad_common

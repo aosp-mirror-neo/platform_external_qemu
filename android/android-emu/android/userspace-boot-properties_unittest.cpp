@@ -286,6 +286,47 @@ TEST(getUserspaceBootProperties, SystemuiRendererGraphiteBelowApi37) {
     EXPECT_EQ(paramsMap.count(
                       "androidboot.surface_flinger.renderengine_graphite_vulkan"),
               0u);
+    EXPECT_STREQ(paramsMap["androidboot.logcat"].c_str(), "*:S");
+}
+
+TEST(getUserspaceBootProperties, LogcatDefaultsSilentUnlessOutputRequested) {
+    fc::setEnabledOverride(fc::AndroidbootProps, false);
+    fc::setEnabledOverride(fc::AndroidbootProps2, true);
+
+    AndroidHwConfig hw = getDefaultHwConfig();
+
+    {
+        AndroidOptions opts = makeAndroidOptions();
+        const auto params = getUserspaceBootProperties(
+                &opts, "x86_64", "serialno", 123, 37, AVD_PHONE,
+                "kernelSerialPrefix", nullptr, &hw);
+        std::map<std::string, std::string> paramsMap(params.begin(),
+                                                     params.end());
+        EXPECT_STREQ(paramsMap["androidboot.logcat"].c_str(), "*:S");
+    }
+
+    {
+        AndroidOptions opts = makeAndroidOptions();
+        opts.logcat_output = const_cast<char*>("/tmp/logcat.txt");
+        const auto params = getUserspaceBootProperties(
+                &opts, "x86_64", "serialno", 123, 37, AVD_PHONE,
+                "kernelSerialPrefix", nullptr, &hw);
+        std::map<std::string, std::string> paramsMap(params.begin(),
+                                                     params.end());
+        EXPECT_STREQ(paramsMap["androidboot.logcat"].c_str(), "*:V");
+    }
+
+    {
+        AndroidOptions opts = makeAndroidOptions();
+        opts.logcat = const_cast<char*>("*:W\tActivityManager:I Zygote:E");
+        const auto params = getUserspaceBootProperties(
+                &opts, "x86_64", "serialno", 123, 37, AVD_PHONE,
+                "kernelSerialPrefix", nullptr, &hw);
+        std::map<std::string, std::string> paramsMap(params.begin(),
+                                                     params.end());
+        EXPECT_STREQ(paramsMap["androidboot.logcat"].c_str(),
+                     "*:W,ActivityManager:I,Zygote:E");
+    }
 }
 
 }  // namespace android

@@ -26,6 +26,10 @@ static const QAndroidVirtualSceneAgent sQAndroidVirtualSceneAgent = {
         VirtualSceneManager::getEnvironment,
         VirtualSceneManager::getAnimationStateEventListener,
         VirtualSceneManager::enumerateWebcams,
+        VirtualSceneManager::getAnimationInfo,
+        VirtualSceneManager::updateAnimationInfo,
+        VirtualSceneManager::getAnimationInfoEventListener,
+        VirtualSceneManager::reloadEnvironmentWithAnimationState,
 };
 
 extern "C" const QAndroidVirtualSceneAgent* const gQAndroidVirtualSceneAgent =
