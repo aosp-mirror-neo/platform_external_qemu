@@ -16,6 +16,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <deque>
 #include <functional>
 #include <memory>
@@ -203,14 +204,15 @@ private:
     static std::function<void(bool)> mSceneControlsChangeCallback;
     static int mNumUsers;
     static bool mShowBackground;
-    static std::atomic<bool> mKeepUpdating;
+    static std::shared_ptr<std::atomic<bool>> mUpdateThreadKeepUpdating;
 
     static EnvironmentConfig getEnvironmentConfig(const AvdInfo* avdInfo,
                                                   bool warnMissing,
                                                   bool showBackground);
-    static void updateSceneWorker();
+    static void updateSceneWorker(
+            std::shared_ptr<std::atomic<bool>> keepUpdating);
     static void startSceneUpdateThread();
-    static void stopSceneUpdateThread();
+    static void stopSceneUpdateThread(bool force = true);
     static bool reloadScene(
             const VerSceneConfig& config,
             const VirtualSceneAnimationUpdate* initialAnimation = nullptr);

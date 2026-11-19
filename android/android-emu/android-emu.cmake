@@ -698,7 +698,8 @@ if(NOT LINUX_AARCH64)
       android/snapshot/PathUtils_unittest.cpp
       android/snapshot/Snapshot_unittest.cpp
       android/userspace-boot-properties_unittest.cpp
-      android/verified-boot/load_config_unittest.cpp)
+      android/verified-boot/load_config_unittest.cpp
+      android/virtualscene/VirtualSceneManager_unittest.cpp)
 
   # And declare the test
   android_add_test(TARGET android-emu_unittests

@@ -374,7 +374,8 @@ std::optional<std::thread> VirtualSceneManager::mBackgroundUpdateThread;
 std::function<void()> VirtualSceneManager::mUpdateCallback;
 std::function<void(bool)> VirtualSceneManager::mSceneControlsChangeCallback;
 int VirtualSceneManager::mNumUsers = 0;
-std::atomic<bool> VirtualSceneManager::mKeepUpdating = false;
+std::shared_ptr<std::atomic<bool>>
+        VirtualSceneManager::mUpdateThreadKeepUpdating;
 bool VirtualSceneManager::mShowBackground = false;
 
 class AnimationStatePublisher
@@ -385,6 +386,9 @@ public:
 
 static AnimationStatePublisher sAnimationStateEventSupport;
 static AnimationInfoDispatcher sAnimationInfoDispatcher;
+// Serializes update-thread start/join across addSceneUser() and
+// stopSceneUpdateThread(); always acquired before VirtualSceneManager::mLock.
+static std::mutex sUpdateThreadLifecycleMutex;
 // Monotonic sequence counter guarded by VirtualSceneManager::mLock.
 static uint64_t sAnimationInfoSeq = 0;
 
@@ -461,6 +465,11 @@ void VirtualSceneManager::parseCmdline() {
 
 bool VirtualSceneManager::initialize(bool initBackgroundService,
                                      bool transparentDisplay) {
+    bool prevPlaying = false;
+    bool nextPlaying = false;
+    uint64_t infoSeq = 0;
+    VirtualSceneAnimationInfo nextInfo = {};
+
     AutoLock lock(mLock);
     if (mEnvironmentScene != VER_INVALID_HANDLE) {
         E("VirtualSceneManager already initialized");
@@ -473,6 +482,8 @@ bool VirtualSceneManager::initialize(bool initBackgroundService,
         derror("%s: invalid state!", __func__);
         return false;
     }
+
+    prevPlaying = sSettings->getAnimationState();
 
     const AvdInfo* avdInfo = getConsoleAgents()->settings->avdInfo();
     const AndroidHwConfig* hwCfg = getConsoleAgents()->settings->hw();
@@ -529,18 +540,31 @@ bool VirtualSceneManager::initialize(bool initBackgroundService,
         }
     }
 
-    mKeepUpdating = false;
+    // When booting with a timed animated scene (e.g., videofile or video360),
+    // start playback automatically, matching reloadScene().
+    if (ver_scene_get_animation_length_us(mEnvironmentScene) > 0) {
+        sSettings->setAnimationState(true);
+    }
+
     mEnvConfig = envConfig;
+    nextPlaying = sSettings->getAnimationState();
+    infoSeq = ++sAnimationInfoSeq;
+    nextInfo = getAnimationInfoLocked();
 
     lock.unlock();
 
+    publishAnimationChange(prevPlaying, nextPlaying, infoSeq, nextInfo);
+
     /* While taking or loading a snapshot, pause timestamp progression */
-    using snapshot::Snapshotter;
-    Snapshotter::get().addOperationCallback(
-            [](Snapshotter::Operation op, Snapshotter::Stage stage) {
-                AutoLock lock(mLock);
-                sSnapshotting = (stage == Snapshotter::Stage::Start);
-            });
+    static std::once_flag sSnapshotCallbackOnce;
+    std::call_once(sSnapshotCallbackOnce, []() {
+        using snapshot::Snapshotter;
+        Snapshotter::get().addOperationCallback(
+                [](Snapshotter::Operation /*op*/, Snapshotter::Stage stage) {
+                    AutoLock lock(mLock);
+                    sSnapshotting = (stage == Snapshotter::Stage::Start);
+                });
+    });
 
     if (initBackgroundService) {
         int displayWidth, displayHeight;
@@ -553,6 +577,14 @@ bool VirtualSceneManager::initialize(bool initBackgroundService,
                                             envConfig.backgroundEnabled,
                                             envConfig.backgroundBlur)) {
             derror("%s: Cannot initialize background update service", __func__);
+            if (prevPlaying != nextPlaying) {
+                AutoLock rollbackLock(mLock);
+                sSettings->setAnimationState(prevPlaying);
+            }
+            uninitialize();
+            if (prevPlaying != nextPlaying) {
+                sAnimationStateEventSupport.notifyListeners(prevPlaying);
+            }
             return false;
         }
     }
@@ -566,28 +598,43 @@ bool VirtualSceneManager::initialize(bool initBackgroundService,
 void VirtualSceneManager::uninitialize() {
     D("Uninitializing VirtualSceneManager");
 
-    // Running the callbacks is no longer safe and necessary, reset it
+    // Running the callbacks is no longer safe and necessary, reset them
+    // before tearing down BackgroundUpdateService and the update thread.
     VirtualSceneManager::setSceneControlsChangeCallback(nullptr);
     android_gps_register_location_callback(nullptr);
+
+    // Clear mUpdateCallback and stop the update thread before
+    // BackgroundUpdateService::stop() destroys mBackgroundView and
+    // mSceneCamera, even if other scene users are still registered.
+    {
+        AutoLock lock(mLock);
+        mUpdateCallback = nullptr;
+    }
+    stopSceneUpdateThread(/*force=*/true);
 
     // TODO(virtualscene): stop background update service before calling this
     // function
     BackgroundUpdateService::stop();
 
-    // First, stop the update thread, should be done outside of
-    // the lock so that the tasks can finish properly.
-    stopSceneUpdateThread();
-
     uint64_t infoSeq = 0;
     VirtualSceneAnimationInfo nextInfo = {};
+    VerSceneHandle sceneToDestroy = VER_INVALID_HANDLE;
     {
         AutoLock lock(mLock);
-        ver_destroy_scene(mEnvironmentScene);
+        sceneToDestroy = mEnvironmentScene;
         mEnvironmentScene = VER_INVALID_HANDLE;
+        mEnvConfig.reset();
+        mUpdateCallback = nullptr;
+        mNumUsers = 0;
+        sSnapshotting = false;
         mPosterFilenameUpdates.clear();
         infoSeq = ++sAnimationInfoSeq;
         nextInfo = getAnimationInfoLocked();
     }
+    // Join any thread that a concurrent addSceneUser() may have started before
+    // mEnvironmentScene was cleared, then destroy the scene safely.
+    stopSceneUpdateThread(/*force=*/true);
+    ver_destroy_scene(sceneToDestroy);
     sAnimationInfoDispatcher.publish(infoSeq, nextInfo);
 }
 
@@ -598,6 +645,12 @@ void VirtualSceneManager::update() {
     }
     if (mEnvironmentScene == VER_INVALID_HANDLE) {
         E("%s:%d VirtualSceneManager not initialized", __func__, __LINE__);
+        mLock.unlock();
+        return;
+    }
+    if (mNumUsers <= 0) {
+        mLock.unlock();
+        return;
     }
 
     // Settings::AnimationState is mainly used for TV animation in default
@@ -625,6 +678,8 @@ void VirtualSceneManager::update() {
         animInfo = getAnimationInfoLocked();
     }
 
+    std::function<void()> updateCallback = mUpdateCallback;
+
     mLock.unlock();
 
     if (infoSeq.has_value()) {
@@ -633,8 +688,8 @@ void VirtualSceneManager::update() {
 
     // Perform any requested updates, should be called outside of the lock as
     // any lock requiring operations should hold its own lock
-    if (mUpdateCallback) {
-        mUpdateCallback();
+    if (updateCallback) {
+        updateCallback();
     }
 }
 
@@ -860,6 +915,7 @@ bool VirtualSceneManager::updateAnimationInfo(
 }
 
 bool VirtualSceneManager::addSceneUser() {
+    std::lock_guard<std::mutex> threadLock(sUpdateThreadLifecycleMutex);
     AutoLock lock(mLock);
     if (mEnvironmentScene == VER_INVALID_HANDLE) {
         E("%s:%d VirtualSceneManager not initialized", __func__, __LINE__);
@@ -908,6 +964,9 @@ void VirtualSceneManager::removeSceneUser() {
         E("%s:%d VirtualSceneManager not initialized", __func__, __LINE__);
         return;
     }
+    if (mNumUsers <= 0) {
+        return;
+    }
     mNumUsers--;
     if (mNumUsers == 0) {
         // Allow scene to unload resources when there are no users of it
@@ -919,7 +978,7 @@ void VirtualSceneManager::removeSceneUser() {
 
         lock.unlock();
 
-        stopSceneUpdateThread();
+        stopSceneUpdateThread(/*force=*/false);
     }
 }
 
@@ -1204,10 +1263,11 @@ void VirtualSceneManager::getEnvironment(void* context,
              config.backgroundEnabled ? "true" : "false");
 }
 
-void VirtualSceneManager::updateSceneWorker() {
+void VirtualSceneManager::updateSceneWorker(
+        std::shared_ptr<std::atomic<bool>> keepUpdating) {
     const auto interval = std::chrono::microseconds(1000000 / kUpdatePerSecond);
     auto nextUpdateTime = std::chrono::steady_clock::now();
-    while (mKeepUpdating) {
+    while (keepUpdating && keepUpdating->load()) {
         nextUpdateTime += interval;
 
         update();
@@ -1228,28 +1288,36 @@ void VirtualSceneManager::updateSceneWorker() {
 void VirtualSceneManager::startSceneUpdateThread() {
     D("%s: Starting update thread", __func__);
     if (mBackgroundUpdateThread) {
-        E("%s:%d Background Update Thread is already initialized", __func__,
-          __LINE__);
+        // A concurrent removeSceneUser() released mLock before entering
+        // stopSceneUpdateThread(/*force=*/false). Reuse the still-running
+        // thread; stopSceneUpdateThread(/*force=*/false) will observe
+        // mNumUsers > 0 and leave it running.
         return;
     }
-    mKeepUpdating = true;
-    mBackgroundUpdateThread = std::thread(updateSceneWorker);
+    mUpdateThreadKeepUpdating = std::make_shared<std::atomic<bool>>(true);
+    mBackgroundUpdateThread =
+            std::thread(updateSceneWorker, mUpdateThreadKeepUpdating);
 }
 
-void VirtualSceneManager::stopSceneUpdateThread() {
-    if (!mKeepUpdating) {
-        return;
-    }
-    D("%s: Stopping update thread", __func__);
-    mKeepUpdating = false;
+void VirtualSceneManager::stopSceneUpdateThread(bool force) {
+    std::lock_guard<std::mutex> joinLock(sUpdateThreadLifecycleMutex);
     std::thread threadToJoin;
     {
-        // Only lock to reset the member variable
+        // Only lock to signal stop and move out the thread handle.
         AutoLock lock(mLock);
-        if (mBackgroundUpdateThread.has_value()) {
-            threadToJoin = std::move(*mBackgroundUpdateThread);
-            mBackgroundUpdateThread.reset();
+        if (!force && mNumUsers > 0) {
+            return;
         }
+        if (!mBackgroundUpdateThread.has_value()) {
+            return;
+        }
+        D("%s: Stopping update thread", __func__);
+        if (mUpdateThreadKeepUpdating) {
+            mUpdateThreadKeepUpdating->store(false);
+            mUpdateThreadKeepUpdating.reset();
+        }
+        threadToJoin = std::move(*mBackgroundUpdateThread);
+        mBackgroundUpdateThread.reset();
     }
     if (threadToJoin.joinable()) {
         threadToJoin.join();
