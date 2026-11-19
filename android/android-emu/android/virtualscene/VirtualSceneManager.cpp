@@ -29,6 +29,7 @@
 #include "android/skin/winsys.h"
 #include "android/snapshot/Snapshotter.h"
 #include "android/utils/debug.h"
+#include "android/virtualscene/AnimationInfoDispatcher.h"
 #include "host-common/FeatureControl.h"
 #include "host-common/hw-config-helper.h"
 #include "host-common/hw-config.h"
@@ -38,6 +39,7 @@
 #include <cstring>
 #include <deque>
 #include <fstream>
+#include <mutex>
 #include <string_view>
 #include <thread>
 #include <unordered_map>
@@ -381,27 +383,50 @@ public:
     void notifyListeners(bool enabled) { fireEvent(enabled); }
 };
 
-class AnimationInfoPublisher : public android::base::EventNotificationSupport<
-                                       VirtualSceneAnimationInfo> {
-public:
-    void notifyListeners(const VirtualSceneAnimationInfo& info) {
-        fireEvent(info);
-    }
-};
-
 static AnimationStatePublisher sAnimationStateEventSupport;
-static AnimationInfoPublisher sAnimationInfoEventSupport;
+static AnimationInfoDispatcher sAnimationInfoDispatcher;
+// Monotonic sequence counter guarded by VirtualSceneManager::mLock.
+static uint64_t sAnimationInfoSeq = 0;
 
 static bool isEnvironmentSceneName(const char* scene) {
-    return !scene || scene[0] == '\0' || std::strcmp(scene, "environment") == 0;
+    return !scene || scene[0] == '\0' ||
+           std::strcmp(scene, VIRTUAL_SCENE_ENVIRONMENT_NAME) == 0;
+}
+
+static void publishAnimationChange(bool prevPlaying,
+                                   bool nextPlaying,
+                                   uint64_t infoSeq,
+                                   const VirtualSceneAnimationInfo& nextInfo) {
+    if (nextPlaying != prevPlaying) {
+        sAnimationStateEventSupport.notifyListeners(nextPlaying);
+    }
+    sAnimationInfoDispatcher.publish(infoSeq, nextInfo);
 }
 
 void* VirtualSceneManager::getAnimationStateEventListener() {
     return &sAnimationStateEventSupport;
 }
 
-void* VirtualSceneManager::getAnimationInfoEventListener() {
-    return &sAnimationInfoEventSupport;
+uint64_t VirtualSceneManager::subscribeAnimationInfo(
+        const char* scene,
+        void* context,
+        AnimationInfoCallback callback) {
+    if (!callback || !isEnvironmentSceneName(scene)) {
+        return 0;
+    }
+    uint64_t snapshotSeq = 0;
+    VirtualSceneAnimationInfo snapshotInfo = {};
+    {
+        AutoLock lock(mLock);
+        snapshotSeq = ++sAnimationInfoSeq;
+        snapshotInfo = getAnimationInfoLocked();
+    }
+    return sAnimationInfoDispatcher.subscribe(snapshotSeq, snapshotInfo,
+                                              context, callback);
+}
+
+void VirtualSceneManager::unsubscribeAnimationInfo(uint64_t subscriptionId) {
+    sAnimationInfoDispatcher.unsubscribe(subscriptionId);
 }
 
 void VirtualSceneManager::parseCmdline() {
@@ -553,10 +578,17 @@ void VirtualSceneManager::uninitialize() {
     // the lock so that the tasks can finish properly.
     stopSceneUpdateThread();
 
-    AutoLock lock(mLock);
-    ver_destroy_scene(mEnvironmentScene);
-    mEnvironmentScene = VER_INVALID_HANDLE;
-    mPosterFilenameUpdates.clear();
+    uint64_t infoSeq = 0;
+    VirtualSceneAnimationInfo nextInfo = {};
+    {
+        AutoLock lock(mLock);
+        ver_destroy_scene(mEnvironmentScene);
+        mEnvironmentScene = VER_INVALID_HANDLE;
+        mPosterFilenameUpdates.clear();
+        infoSeq = ++sAnimationInfoSeq;
+        nextInfo = getAnimationInfoLocked();
+    }
+    sAnimationInfoDispatcher.publish(infoSeq, nextInfo);
 }
 
 void VirtualSceneManager::update() {
@@ -585,16 +617,18 @@ void VirtualSceneManager::update() {
 
     ver_scene_update(mEnvironmentScene, updateTime);
 
-    std::optional<VirtualSceneAnimationInfo> animInfo;
-    if (updateTime &&
+    std::optional<uint64_t> infoSeq;
+    VirtualSceneAnimationInfo animInfo = {};
+    if (updateTime && mEnvironmentScene != VER_INVALID_HANDLE &&
         ver_scene_get_animation_length_us(mEnvironmentScene) > 0) {
+        infoSeq = ++sAnimationInfoSeq;
         animInfo = getAnimationInfoLocked();
     }
 
     mLock.unlock();
 
-    if (animInfo.has_value()) {
-        sAnimationInfoEventSupport.notifyListeners(*animInfo);
+    if (infoSeq.has_value()) {
+        sAnimationInfoDispatcher.publish(*infoSeq, animInfo);
     }
 
     // Perform any requested updates, should be called outside of the lock as
@@ -728,7 +762,7 @@ void VirtualSceneManager::setAnimationState(bool state) {
     update.hasState = true;
     update.state = state ? VIRTUAL_SCENE_ANIMATION_STATE_PLAYING
                          : VIRTUAL_SCENE_ANIMATION_STATE_PAUSED;
-    updateAnimationInfo("environment", &update);
+    updateAnimationInfo(VIRTUAL_SCENE_ENVIRONMENT_NAME, &update);
 }
 
 bool VirtualSceneManager::getAnimationState() {
@@ -736,16 +770,9 @@ bool VirtualSceneManager::getAnimationState() {
     return sSettings->getAnimationState();
 }
 
-static bool animationInfoEquals(const VirtualSceneAnimationInfo& a,
-                                const VirtualSceneAnimationInfo& b) {
-    return a.state == b.state && a.playbackSpeed == b.playbackSpeed &&
-           a.playbackPositionUs == b.playbackPositionUs &&
-           a.durationUs == b.durationUs;
-}
-
 VirtualSceneAnimationInfo VirtualSceneManager::getAnimationInfoLocked() {
     VirtualSceneAnimationInfo info = {};
-    info.scene = "environment";
+    info.scene = VIRTUAL_SCENE_ENVIRONMENT_NAME;
     uint64_t durationUs =
             mEnvironmentScene
                     ? ver_scene_get_animation_length_us(mEnvironmentScene)
@@ -817,23 +844,18 @@ bool VirtualSceneManager::updateAnimationInfo(
 
     bool prevPlaying = false;
     bool nextPlaying = false;
-    VirtualSceneAnimationInfo prevInfo = {};
+    uint64_t infoSeq = 0;
     VirtualSceneAnimationInfo nextInfo = {};
     {
         AutoLock lock(mLock);
         prevPlaying = sSettings->getAnimationState();
-        prevInfo = getAnimationInfoLocked();
         applyAnimationUpdateLocked(mEnvironmentScene, *update);
         nextPlaying = sSettings->getAnimationState();
+        infoSeq = ++sAnimationInfoSeq;
         nextInfo = getAnimationInfoLocked();
     }
 
-    if (nextPlaying != prevPlaying) {
-        sAnimationStateEventSupport.notifyListeners(nextPlaying);
-    }
-    if (!animationInfoEquals(nextInfo, prevInfo)) {
-        sAnimationInfoEventSupport.notifyListeners(nextInfo);
-    }
+    publishAnimationChange(prevPlaying, nextPlaying, infoSeq, nextInfo);
     return true;
 }
 
@@ -948,12 +970,11 @@ bool VirtualSceneManager::reloadScene(
         const VirtualSceneAnimationUpdate* initialAnimation) {
     bool prevPlaying = false;
     bool nextPlaying = false;
-    VirtualSceneAnimationInfo prevInfo = {};
+    uint64_t infoSeq = 0;
     VirtualSceneAnimationInfo nextInfo = {};
     {
         AutoLock lock(mLock);
         prevPlaying = sSettings->getAnimationState();
-        prevInfo = getAnimationInfoLocked();
 
         // Only reload if the config has changed or its contents are dynamic
         const VerSceneConfig* existingConfig =
@@ -1032,14 +1053,10 @@ bool VirtualSceneManager::reloadScene(
         }
 
         nextPlaying = sSettings->getAnimationState();
+        infoSeq = ++sAnimationInfoSeq;
         nextInfo = getAnimationInfoLocked();
     }
-    if (nextPlaying != prevPlaying) {
-        sAnimationStateEventSupport.notifyListeners(nextPlaying);
-    }
-    if (!animationInfoEquals(nextInfo, prevInfo)) {
-        sAnimationInfoEventSupport.notifyListeners(nextInfo);
-    }
+    publishAnimationChange(prevPlaying, nextPlaying, infoSeq, nextInfo);
 
     return true;
 }

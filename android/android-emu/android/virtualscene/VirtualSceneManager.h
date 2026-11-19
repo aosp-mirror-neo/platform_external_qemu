@@ -134,10 +134,23 @@ public:
     static bool updateAnimationInfo(const char* scene,
                                     const VirtualSceneAnimationUpdate* update);
 
-    // Returns a pointer to EventNotificationSupport<VirtualSceneAnimationInfo>
-    // that fires when animation state, speed, position, scene, or playing
-    // frames update.
-    static void* getAnimationInfoEventListener();
+    // Subscribe to animation playback info for a named scene (nullptr or ""
+    // defaults to VIRTUAL_SCENE_ENVIRONMENT_NAME). Thread-safe. Atomically
+    // registers the subscriber and synchronously invokes |callback| once with
+    // the current animation info before returning a non-zero subscription ID.
+    // Returns 0 without invoking |callback| if |scene| is unknown or |callback|
+    // is null. |info| passed to |callback| is valid only during the invocation;
+    // |callback| must be non-blocking and must not call any VirtualSceneManager
+    // subscription or state-mutating method re-entrantly.
+    static uint64_t subscribeAnimationInfo(const char* scene,
+                                           void* context,
+                                           AnimationInfoCallback callback);
+
+    // Unsubscribe a previously registered animation info callback. Thread-safe
+    // and idempotent on 0 or unknown/already-removed IDs. Once this call
+    // returns, |callback| will not be invoked again. Must not be called
+    // re-entrantly from within |callback|.
+    static void unsubscribeAnimationInfo(uint64_t subscriptionId);
 
     static bool addSceneUser();
     static void removeSceneUser();
