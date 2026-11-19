@@ -484,6 +484,97 @@ TEST(AvdInfoTest, nonzero_display_skin_info) {
     avdInfo_free(info);
 }
 
+TEST(AvdInfoTest, arm64_sdcard_and_dynamic_partition_boot_device) {
+    TestSystem sys("/home", 64, "/");
+    TestTempDir* tmp = sys.getTempRoot();
+    ASSERT_TRUE(tmp->makeSubDir("avd"));
+    std::string avdDir = pj(tmp->pathString(), "avd");
+    std::string sdcardPath = pj(avdDir, "sdcard.img");
+    std::string encryptPath = pj(avdDir, "encryptionkey.img");
+    writeToFile(encryptPath, "encrypt");
+
+    AvdInfo* info = avdInfo_new_for_testing(AVD_OTHER);
+    ASSERT_NE(nullptr, info);
+    info->targetAbi = ASTRDUP("arm64-v8a");
+    info->contentPath = ASTRDUP(avdDir.c_str());
+
+    // API 29 preserves legacy SYSTEM-last layout without reserving sdcard.
+    info->apiLevel = 29;
+    ScopedCPtr<char> bootDevApi29NoSd(
+            avdInfo_getDynamicPartitionBootDevice(info));
+    ASSERT_NE(nullptr, bootDevApi29NoSd.get());
+    EXPECT_STREQ("a003800.virtio_mmio", bootDevApi29NoSd.get());
+
+    // API >= 30 reserves slot 0 (a003e00) for sdcard even when absent.
+    info->apiLevel = 30;
+    ScopedCPtr<char> bootDevApi30NoSd(
+            avdInfo_getDynamicPartitionBootDevice(info));
+    ASSERT_NE(nullptr, bootDevApi30NoSd.get());
+    EXPECT_STREQ("a003a00.virtio_mmio", bootDevApi30NoSd.get());
+
+    writeToFile(sdcardPath, "sdcard");
+
+    info->apiLevel = 29;
+    ScopedCPtr<char> bootDevApi29WithSd(
+            avdInfo_getDynamicPartitionBootDevice(info));
+    ASSERT_NE(nullptr, bootDevApi29WithSd.get());
+    EXPECT_STREQ("a003600.virtio_mmio", bootDevApi29WithSd.get());
+
+    info->apiLevel = 34;
+    ScopedCPtr<char> resolvedSdCard(avdInfo_getSdCardPath(info));
+    ASSERT_NE(nullptr, resolvedSdCard.get());
+    EXPECT_STREQ(sdcardPath.c_str(), resolvedSdCard.get());
+
+    ScopedCPtr<char> bootDev(avdInfo_getDynamicPartitionBootDevice(info));
+    ASSERT_NE(nullptr, bootDev.get());
+    EXPECT_STREQ("a003a00.virtio_mmio", bootDev.get());
+
+    avdInfo_free(info);
+}
+
+TEST(AvdInfoTest, arm64_legacy_device_paths_api28) {
+    TestSystem sys("/home", 64, "/");
+    TestTempDir* tmp = sys.getTempRoot();
+    ASSERT_TRUE(tmp->makeSubDir("avd"));
+    std::string avdDir = pj(tmp->pathString(), "avd");
+
+    AvdInfo* info = avdInfo_new_for_testing(AVD_OTHER);
+    ASSERT_NE(nullptr, info);
+    info->apiLevel = 28;
+    info->targetAbi = ASTRDUP("arm64-v8a");
+    info->contentPath = ASTRDUP(avdDir.c_str());
+
+    ScopedCPtr<char> sysNoExtras(avdInfo_getSystemImageDevicePathInGuest(info));
+    ASSERT_NE(nullptr, sysNoExtras.get());
+    EXPECT_STREQ("/dev/block/platform/a003a00.virtio_mmio/by-name/system",
+                 sysNoExtras.get());
+    EXPECT_EQ(nullptr, avdInfo_getVendorImageDevicePathInGuest(info));
+
+    std::string vendorPath = pj(avdDir, "vendor-qemu.img");
+    writeToFile(vendorPath, "vendor");
+    ScopedCPtr<char> vendorDev(avdInfo_getVendorImageDevicePathInGuest(info));
+    ASSERT_NE(nullptr, vendorDev.get());
+    EXPECT_STREQ("/dev/block/platform/a003e00.virtio_mmio/by-name/vendor",
+                 vendorDev.get());
+    ScopedCPtr<char> sysWithVendor(avdInfo_getSystemImageDevicePathInGuest(info));
+    ASSERT_NE(nullptr, sysWithVendor.get());
+    EXPECT_STREQ("/dev/block/platform/a003800.virtio_mmio/by-name/system",
+                 sysWithVendor.get());
+
+    writeToFile(pj(avdDir, "sdcard.img"), "sdcard");
+    writeToFile(pj(avdDir, "encryptionkey.img"), "encrypt");
+    ScopedCPtr<char> vendorAll(avdInfo_getVendorImageDevicePathInGuest(info));
+    ASSERT_NE(nullptr, vendorAll.get());
+    EXPECT_STREQ("/dev/block/platform/a003c00.virtio_mmio/by-name/vendor",
+                 vendorAll.get());
+    ScopedCPtr<char> sysAll(avdInfo_getSystemImageDevicePathInGuest(info));
+    ASSERT_NE(nullptr, sysAll.get());
+    EXPECT_STREQ("/dev/block/platform/a003400.virtio_mmio/by-name/system",
+                 sysAll.get());
+
+    avdInfo_free(info);
+}
+
 TEST(AvdUtil, avdFlavor_fromTagId) {
     // Phone tags
     EXPECT_EQ(AVD_PHONE, avdFlavor_fromTagId("google_apis"));

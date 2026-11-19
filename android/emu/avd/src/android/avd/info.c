@@ -1425,17 +1425,7 @@ char* avdInfo_getDefaultCachePath(const AvdInfo* i) {
     return _getFullFilePath(i->contentPath, imageName);
 }
 
-static bool is_armish(const AvdInfo* i);
-
 char* avdInfo_getSdCardPath(const AvdInfo* i) {
-    if (i->apiLevel >= 30 && is_armish(i)) {
-        // BUG: 174481551
-        // ignore sdcard for arm when api is >=30, as
-        // it makes setting up the metadata disk id tricky
-        // TODO: figure out better approach
-        dprint("INFO: ignore sdcard for arm at api level >= 30");
-        return NULL;
-    }
     const char* imageName = _imageFileNames[AVD_IMAGE_SDCARD];
     char* path;
 
@@ -1562,18 +1552,31 @@ static bool has_encryption(const AvdInfo* i) {
 static char* get_device_path(const AvdInfo* info, const char* image) {
     const char* device_table[6] = {"", "", "", "", "", ""};
     int i = 0;
-    if (has_sdcard(info)) {
+    if (info->apiLevel < 30) {
+        if (has_sdcard(info)) {
+            device_table[i++] = "sdcard";
+        }
+        if (has_vendor(info)) {
+            device_table[i++] = "vendor";
+        }
+        if (has_encryption(info)) {
+            device_table[i++] = "encryption";
+        }
+        device_table[i++] = "userdata";
+        device_table[i++] = "cache";
+        device_table[i++] = "system";
+    } else {
         device_table[i++] = "sdcard";
+        if (has_encryption(info)) {
+            device_table[i++] = "encryption";
+        }
+        device_table[i++] = "system";
+        device_table[i++] = "userdata";
+        if (has_vendor(info)) {
+            device_table[i++] = "vendor";
+        }
+        device_table[i++] = "cache";
     }
-    if (has_vendor(info)) {
-        device_table[i++] = "vendor";
-    }
-    if (has_encryption(info)) {
-        device_table[i++] = "encryption";
-    }
-    device_table[i++] = "userdata";
-    device_table[i++] = "cache";
-    device_table[i++] = "system";
     int count = ARRAY_SIZE(device_table);
     for (i = 0; i < count; ++i) {
         if (strcmp(image, device_table[i]) == 0) {
