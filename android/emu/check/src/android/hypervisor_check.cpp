@@ -13,17 +13,17 @@
 #include "android/base/system/System.h"
 #include "android/emulation/compatibility_check.h"
 #include "android/cpu_accelerator.h"
-#include "aemu/base/system/Win32Utils.h"
-
 #ifdef _WIN32
+#include "aemu/base/system/Win32Utils.h"
+#endif
+
 namespace android {
 namespace emulation {
 
 using android::base::System;
 using android_studio::EmulatorCompatibilityInfo;
 
-// A check to make sure there is a enough disk space available
-// for the given avd.
+// Checks whether the current hypervisor is compatible with the given AVD.
 AvdCompatibilityCheckResult hasCompatibleHypervisor(AvdInfo* avd) {
     android_studio::EmulatorCompatibilityInfo metrics;
     if (avd == nullptr) {
@@ -43,23 +43,36 @@ AvdCompatibilityCheckResult hasCompatibleHypervisor(AvdInfo* avd) {
         };
     }
 
-    const char* name = avdInfo_getName(avd);
+    const char* rawName = avdInfo_getName(avd);
+    const char* name = rawName ? rawName : "";
     const bool isXrAvd = (avdInfo_getAvdFlavor(avd) == AVD_XR);
     AndroidCpuAccelerator accelerator = androidCpuAcceleration_getAccelerator();
 
-    if (isXrAvd && accelerator == ANDROID_CPU_ACCELERATOR_AEHD) {
+    if (accelerator == ANDROID_CPU_ACCELERATOR_AEHD) {
         metrics.set_check(EmulatorCompatibilityInfo::AVD_COMPATIBILITY_CHECK_SYSTEM_CORE);
-        metrics.set_details("Accelerator for Xr");
+        if (isXrAvd) {
+            metrics.set_details("Accelerator for Xr");
+            return {
+                    .description = absl::StrFormat(
+                            "Your current hypervisor AEHD is not compatible with Android XR AVD %s. "
+                            "Please install WHPX instead. "
+                            "Refer to https://developer.android.com/studio/run/emulator-acceleration#vm-windows-whpx",
+                            name),
+                    .status = AvdCompatibility::Warning,
+                    .metrics = metrics};
+        }
+        metrics.set_details("AEHD deprecation");
         return {
-                .description = absl::StrFormat(
-                        "Your current hypervisor AEHD is not compatible with Android XR AVD %s. "
-                        "Please install WHPX instead. "
-                        "Refer to https://developer.android.com/studio/run/emulator-acceleration#vm-windows-whpx",
-                        name),
+                .description =
+                        "Update to Windows Hypervisor Platform (WHPX) to ensure the Android "
+                        "Emulator remains compatible with your system. Android Emulator "
+                        "hypervisor driver support ends Jan 1, 2027 - Refer to "
+                        "https://developer.android.com/studio/run/emulator-acceleration#vm-windows-whpx",
                 .status = AvdCompatibility::Warning,
                 .metrics = metrics};
     }
 
+#ifdef _WIN32
     if (accelerator == ANDROID_CPU_ACCELERATOR_NONE &&
        ::android::base::Win32Utils::getServiceStatus("intelhaxm") == SVC_RUNNING) {
         return {
@@ -68,6 +81,7 @@ AvdCompatibilityCheckResult hasCompatibleHypervisor(AvdInfo* avd) {
                         "Refer to https://developer.android.com/studio/run/emulator-acceleration#vm-windows-whpx",
                 .status = AvdCompatibility::Error,};
     }
+#endif
 
     return {
             .description = absl::StrFormat(
@@ -76,8 +90,9 @@ AvdCompatibilityCheckResult hasCompatibleHypervisor(AvdInfo* avd) {
     };
 };
 
+#ifdef _WIN32
 REGISTER_COMPATIBILITY_CHECK(hasCompatibleHypervisor);
+#endif
 
 }  // namespace emulation
 }  // namespace android
-#endif
