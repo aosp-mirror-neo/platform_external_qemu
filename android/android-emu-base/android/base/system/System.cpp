@@ -274,13 +274,21 @@ bool parseBooleanValue(const char *value, bool def) {
 }
 
 static void trimWhitespace(char *name) {
-    char *p, *q, *s;
+    if (!name) {
+        return;
+    }
 
-    p = q = s = name;
-
+    char *p = name;
     while (*p == ' ')
         p++;
 
+    if (*p == '\0') {
+        *name = '\0';
+        return;
+    }
+
+    char *q = name;
+    char *s = name;
     while (*p) {
         if (*p != ' ')
             s = q;
