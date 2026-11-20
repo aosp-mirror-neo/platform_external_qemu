@@ -23,6 +23,8 @@
 #include "absl/strings/str_format.h"
 #include "absl/strings/string_view.h"
 #include "android/base/logging/StudioLogSink.h"
+#include "android/base/system/System.h"
+#include "android/emulation/CpuAccelerator.h"
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
 
@@ -393,6 +395,69 @@ TEST_F(AvdCompatibilityCheckResultTest, report_error_metrics) {
 
     EXPECT_TRUE(report_called) << "The reporter callback was not invoked, so "
                                   "metrics were not generated.";
+}
+
+AvdCompatibilityCheckResult hasCompatibleHypervisor(AvdInfo* avd);
+
+TEST_F(AvdCompatibilityCheckResultTest, hypervisor_check_aehd_xr_warns) {
+    SetCurrentCpuAcceleratorForTesting(CPU_ACCELERATOR_AEHD,
+                                       ANDROID_CPU_ACCELERATION_READY,
+                                       "AEHD is installed and usable.");
+    AvdInfo* avd = avdInfo_new_for_testing(AVD_XR);
+    auto result = hasCompatibleHypervisor(avd);
+    EXPECT_EQ(result.status, AvdCompatibility::Warning);
+    EXPECT_EQ(result.metrics.check(),
+              android_studio::EmulatorCompatibilityInfo::
+                      AVD_COMPATIBILITY_CHECK_SYSTEM_CORE);
+    EXPECT_EQ(result.metrics.details(), "Accelerator for Xr");
+    EXPECT_THAT(
+            result.description,
+            StartsWith(
+                    "Your current hypervisor AEHD is not compatible with Android XR AVD "));
+    avdInfo_free(avd);
+}
+
+TEST_F(AvdCompatibilityCheckResultTest,
+       hypervisor_check_aehd_non_xr_flavors_warn_deprecation) {
+    SetCurrentCpuAcceleratorForTesting(CPU_ACCELERATOR_AEHD,
+                                       ANDROID_CPU_ACCELERATION_READY,
+                                       "AEHD is installed and usable.");
+    const AvdFlavor nonXrFlavors[] = {
+            AVD_PHONE,   AVD_TV,      AVD_WEAR,  AVD_ANDROID_AUTO,
+            AVD_DESKTOP, AVD_GLASSES, AVD_OTHER,
+    };
+    for (AvdFlavor flavor : nonXrFlavors) {
+        AvdInfo* avd = avdInfo_new_for_testing(flavor);
+        auto result = hasCompatibleHypervisor(avd);
+        EXPECT_EQ(result.status, AvdCompatibility::Warning);
+        EXPECT_EQ(result.metrics.check(),
+                  android_studio::EmulatorCompatibilityInfo::
+                          AVD_COMPATIBILITY_CHECK_SYSTEM_CORE);
+        EXPECT_EQ(result.metrics.details(), "AEHD deprecation");
+        auto warningString =
+                AvdCompatibilityManager::instance().constructIssueString(
+                        {result}, AvdCompatibility::Warning);
+        EXPECT_EQ(
+                warningString,
+                "Update to Windows Hypervisor Platform (WHPX) to ensure the "
+                "Android Emulator remains compatible with your system. Android "
+                "Emulator hypervisor driver support ends Jan 1, 2027 - Refer "
+                "to "
+                "https://developer.android.com/studio/run/emulator-acceleration#vm-windows-whpx.");
+        avdInfo_free(avd);
+    }
+}
+
+TEST_F(AvdCompatibilityCheckResultTest, hypervisor_check_whpx_is_ok) {
+    SetCurrentCpuAcceleratorForTesting(CPU_ACCELERATOR_WHPX,
+                                       ANDROID_CPU_ACCELERATION_READY,
+                                       "WHPX is installed and usable.");
+    for (AvdFlavor flavor : {AVD_XR, AVD_PHONE}) {
+        AvdInfo* avd = avdInfo_new_for_testing(flavor);
+        auto result = hasCompatibleHypervisor(avd);
+        EXPECT_EQ(result.status, AvdCompatibility::Ok);
+        avdInfo_free(avd);
+    }
 }
 
 }  // namespace emulation
