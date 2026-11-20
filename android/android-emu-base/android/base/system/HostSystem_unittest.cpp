@@ -49,10 +49,7 @@ TEST(System, getCpuBrandName) {
 
     int res1 = -1;
 #ifdef _WIN32
-    uint32_t core_count = 0;
-    uint32_t lp_count = 0;
-
-    res1 = HostSystem::getCpuBrandNameWMI((char*)name1);
+    res1 = HostSystem::getCpuBrandNameRegistry((char*)name1);
 #elif defined(__APPLE__) && defined(__MACH__)
     res1 = HostSystem::getCpuBrandNameSysctl((char*)name1);
 #elif defined(__linux__)
@@ -68,13 +65,6 @@ TEST(System, getCpuBrandName) {
     EXPECT_LT(0, strlen(name2));
     EXPECT_GT(48, strlen(name2));
 
-#ifdef _WIN32
-    // TODO(b/511174627): Flaky on windows, remove this skip once fixed.
-    if (res1 != 0 || strlen(name1) == 0) {
-        GTEST_SKIP() << "CPU brand name from the OS is not available,"
-                     << " error code: " << res1;
-    }
-#endif
     EXPECT_EQ(0, res1);
     EXPECT_LT(0, strlen(name1));
     EXPECT_EQ(0, strcmp(name1, name2));

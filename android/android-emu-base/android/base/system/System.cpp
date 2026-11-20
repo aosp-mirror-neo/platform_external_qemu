@@ -46,8 +46,6 @@
 #include <winioctl.h>
 #include <ntddscsi.h>
 #include <tlhelp32.h>
-#include <comutil.h>
-#include <Wbemidl.h>
 #endif
 
 #ifdef __APPLE__
@@ -1156,118 +1154,79 @@ public:
     }
 
 #ifdef _WIN32
-    static int getCpuBrandNameWMI(char *name) {
-        HRESULT hres;
-        IWbemLocator* pLoc = NULL;
-        IWbemServices* pSvc = NULL;
-        IEnumWbemClassObject* pEnumerator = NULL;
-        IWbemClassObject* pclsObj = NULL;
-        ULONG uReturn = 0;
-        HRESULT hr;
-        VARIANT vtProp;
-        uint32_t numCores = 0;
-        uint32_t numLogicalProcessors = 0;
-        char *cpuName;
+    static int getCpuBrandNameRegistry(char *name) {
+        static constexpr size_t kMaxCpuBrandBufferSize = 100U;
+        static constexpr const wchar_t kCentralProcessorSubkey[] =
+                L"HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0";
+        static constexpr const wchar_t kProcessorNameValue[] =
+                L"ProcessorNameString";
+        enum CpuBrandRegistryStatus : int {
+            kCpuBrandSuccess = 0,
+            kCpuBrandInvalidArg = 1,
+            kCpuBrandQuerySizeFailed = 2,
+            kCpuBrandReadValueFailed = 3,
+            kCpuBrandEmptyValue = 4,
+            kCpuBrandBufferTooSmall = 5,
+        };
 
-        hres = CoInitialize(NULL);
-        if (FAILED(hres)) {
-            string errorStr =
-                StringFormat("Error in %s: Failed to initialize COM library."
-                             " Error code = 0x%x", __func__, hres);
-            LOG(DEBUG) << errorStr;
-            return 1;
+        if (!name) {
+            return kCpuBrandInvalidArg;
+        }
+        name[0] = '\0';
+
+        DWORD valueBytes = 0U;
+        LONG status = ::RegGetValueW(
+                HKEY_LOCAL_MACHINE, kCentralProcessorSubkey,
+                kProcessorNameValue, RRF_RT_REG_SZ, nullptr, nullptr,
+                &valueBytes);
+        if (status != ERROR_SUCCESS || valueBytes < sizeof(wchar_t)) {
+            LOG(DEBUG) << StringFormat(
+                    "Failed to query size of ProcessorNameString under "
+                    "CentralProcessor\\0 (got %lu bytes, expected >= %zu): "
+                    "Win32 error %ld (%s)",
+                    valueBytes, sizeof(wchar_t), status,
+                    Win32Utils::getErrorString(status).c_str());
+            return kCpuBrandQuerySizeFailed;
         }
 
-        hres = CoCreateInstance(CLSID_WbemLocator, 0, CLSCTX_INPROC_SERVER,
-                                IID_IWbemLocator, (LPVOID*)&pLoc);
-        if (FAILED(hres))
-        {
-            string errorStr =
-                StringFormat("Error in %s: Failed to create IWbemLocator object."
-                             " Error code = 0x%x", __func__, hres);
-            LOG(DEBUG) << errorStr;
-            CoUninitialize();
-            return 2;
+        const size_t wcharCount =
+                (valueBytes + sizeof(wchar_t) - 1U) / sizeof(wchar_t);
+        std::vector<wchar_t> wideBuf(wcharCount + 1U, L'\0');
+        status = ::RegGetValueW(
+                HKEY_LOCAL_MACHINE, kCentralProcessorSubkey,
+                kProcessorNameValue, RRF_RT_REG_SZ, nullptr, wideBuf.data(),
+                &valueBytes);
+        if (status != ERROR_SUCCESS) {
+            LOG(DEBUG) << StringFormat(
+                    "Failed to read ProcessorNameString under "
+                    "CentralProcessor\\0 (%lu bytes): Win32 error %ld (%s)",
+                    valueBytes, status,
+                    Win32Utils::getErrorString(status).c_str());
+            return kCpuBrandReadValueFailed;
         }
 
-        hres = pLoc->ConnectServer(_bstr_t(L"ROOT\\CIMV2"), NULL, NULL, 0,
-                                   NULL, 0, 0, &pSvc);
-        if (FAILED(hres))
-        {
-            string errorStr =
-                StringFormat("Error in %s: Could not connect."
-                             " Error code = 0x%x", __func__, hres);
-            LOG(DEBUG) << errorStr;
-            pLoc->Release();
-            CoUninitialize();
-            return 3;
+        wideBuf.back() = L'\0';
+        string utf8Brand = Win32UnicodeString::convertToUtf8(wideBuf.data());
+        if (!utf8Brand.empty()) {
+            trimWhitespace(utf8Brand.data());
+            utf8Brand.resize(strlen(utf8Brand.c_str()));
+        }
+        if (utf8Brand.empty()) {
+            LOG(DEBUG) << "ProcessorNameString under CentralProcessor\\0 is "
+                          "empty after trimming whitespace.";
+            return kCpuBrandEmptyValue;
+        }
+        if (utf8Brand.size() >= kMaxCpuBrandBufferSize) {
+            LOG(DEBUG) << StringFormat(
+                    "ProcessorNameString '%s' requires %zu bytes (including "
+                    "NUL terminator), exceeding buffer capacity %zu.",
+                    utf8Brand.c_str(), utf8Brand.size() + 1U,
+                    kMaxCpuBrandBufferSize);
+            return kCpuBrandBufferTooSmall;
         }
 
-        hres = CoSetProxyBlanket(pSvc, RPC_C_AUTHN_WINNT, RPC_C_AUTHZ_NONE,
-                                 NULL, RPC_C_AUTHN_LEVEL_CALL,
-                                 RPC_C_IMP_LEVEL_IMPERSONATE,
-                                 NULL, EOAC_NONE);
-        if (FAILED(hres))
-        {
-            string errorStr =
-                StringFormat("Error in %s: Could not set proxy blanket."
-                             " Error code = 0x%x", __func__, hres);
-            LOG(DEBUG) << errorStr;
-            pSvc->Release();
-            pLoc->Release();
-            CoUninitialize();
-            return 4;
-        }
-
-        hres = pSvc->ExecQuery(bstr_t("WQL"),
-                   bstr_t("SELECT * FROM Win32_Processor"),
-                   WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY,
-                   NULL, &pEnumerator);
-        if (FAILED(hres))
-        {
-            string errorStr =
-                StringFormat("Error in %s: Query for Win32_Processor failed."
-                             " Error code = 0x%x", __func__, hres);
-            LOG(DEBUG) << errorStr;
-            pSvc->Release();
-            pLoc->Release();
-            CoUninitialize();
-            return 5;
-        }
-
-        while (pEnumerator)
-        {
-            hr = pEnumerator->Next(WBEM_INFINITE, 1, &pclsObj, &uReturn);
-            if (!uReturn)
-                break;
-
-            VariantInit(&vtProp);
-            hr = pclsObj->Get(L"NumberOfCores", 0, &vtProp, 0, 0);
-            numCores += vtProp.lVal;
-            VariantClear(&vtProp);
-
-            hr = pclsObj->Get(L"NumberOfLogicalProcessors", 0, &vtProp, 0, 0);
-            numLogicalProcessors += vtProp.lVal;
-            VariantClear(&vtProp);
-
-            hr = pclsObj->Get(L"Name", 0, &vtProp, 0, 0);
-            cpuName = _com_util::ConvertBSTRToString(vtProp.bstrVal);
-            trimWhitespace(cpuName);
-            strcpy(name, (char *)cpuName);
-            free(cpuName);
-            VariantClear(&vtProp);
-
-            pclsObj->Release();
-        }
-
-        pSvc->Release();
-        pLoc->Release();
-        if (pEnumerator) {
-            pEnumerator->Release();
-        }
-        CoUninitialize();
-
-        return (numCores > 0) ? 0 : 6;
+        memcpy(name, utf8Brand.c_str(), utf8Brand.size() + 1U);
+        return kCpuBrandSuccess;
     }
 #endif
 
@@ -1477,7 +1436,7 @@ public:
 #elif defined(__aarch64__) || defined(_M_ARM64)
 
 #ifdef _WIN32
-	return getCpuBrandNameWMI(name);
+	return getCpuBrandNameRegistry(name);
 #elif defined(__APPLE__) && defined(__MACH__)
 	return getCpuBrandNameSysctl(name);
 #elif defined(__linux__)
