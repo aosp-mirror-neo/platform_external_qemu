@@ -83,11 +83,24 @@ const QAndroidVirtualSceneAgent sFishtankQAndroidVirtualSceneAgent = {
                             scene, update);
                     return false;
                 },
-        .getAnimationInfoEventListener = []() -> void* {
+        .subscribeAnimationInfo =
+                [](const char* scene,
+                   void* context,
+                   AnimationInfoCallback callback) -> uint64_t {
             NOT_IMPLEMENTED(
-                    "QAndroidVirtualSceneAgent.getAnimationInfoEventListener");
-            return nullptr;
+                    "QAndroidVirtualSceneAgent.subscribeAnimationInfo("
+                    "scene: %s, context: %p, callback: %s)",
+                    scene ? scene : "(null)", context,
+                    callback ? "set" : "null");
+            return 0;
         },
+        .unsubscribeAnimationInfo =
+                [](uint64_t subscriptionId) {
+                    NOT_IMPLEMENTED(
+                            "QAndroidVirtualSceneAgent.unsubscribeAnimationInfo"
+                            "(subscriptionId: %llu)",
+                            static_cast<unsigned long long>(subscriptionId));
+                },
         .reloadEnvironmentWithAnimationState =
                 [](const char* environmentData,
                    const VirtualSceneAnimationUpdate* initialAnimation) {

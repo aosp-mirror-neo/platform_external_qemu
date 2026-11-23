@@ -13,28 +13,26 @@
 // limitations under the License.
 #include "android/emulation/control/camera/AnimationStateStream.h"
 
+#include <atomic>
 #include <cmath>
 #include <cstdint>
-#include <memory>
 #include <mutex>
 #include <string>
-#include <utility>
 
-#include "aemu/base/EventNotificationSupport.h"
-#include "android/emulation/control/utils/EventSupport.h"
+#include "android/grpc/utils/SimpleAsyncGrpc.h"
+#include "google/protobuf/util/message_differencer.h"
 
 namespace android {
 namespace emulation {
 namespace control {
 namespace {
 
-using Publisher =
-        android::base::EventNotificationSupport<VirtualSceneAnimationInfo>;
-using Listener =
-        android::base::RaiiEventListener<Publisher, VirtualSceneAnimationInfo>;
-
 constexpr uint64_t usToMsRounded(uint64_t us) {
     return (us > UINT64_MAX - 500) ? (UINT64_MAX / 1000) : ((us + 500) / 1000);
+}
+
+bool isKnownAnimationScene(const std::string& scene) {
+    return scene.empty() || scene == VIRTUAL_SCENE_ENVIRONMENT_NAME;
 }
 
 class ErrorAnimationStateWriteReactor
@@ -51,59 +49,73 @@ public:
 
 class AnimationStateStreamWriter : public SimpleServerWriter<AnimationState> {
 public:
-    AnimationStateStreamWriter(const QAndroidVirtualSceneAgent* agent,
-                               std::string scene,
-                               const AnimationState& initialState)
-        : mScene(std::move(scene)), mLastState(initialState) {
-        Write(mLastState);
-        if (agent && agent->getAnimationInfoEventListener) {
-            auto* publisher = static_cast<Publisher*>(
-                    agent->getAnimationInfoEventListener());
-            if (publisher) {
-                mListener = std::make_unique<Listener>(
-                        publisher,
-                        [this](const VirtualSceneAnimationInfo info) {
-                            onEvent(info);
-                        });
-            }
+    explicit AnimationStateStreamWriter(const QAndroidVirtualSceneAgent* agent)
+        : mAgent(agent) {}
+
+    ~AnimationStateStreamWriter() override { unsubscribe(); }
+
+    bool start(const char* scene) {
+        if (!mAgent || !mAgent->subscribeAnimationInfo ||
+            !mAgent->unsubscribeAnimationInfo) {
+            return false;
         }
+        const uint64_t id = mAgent->subscribeAnimationInfo(
+                scene, this,
+                &AnimationStateStreamWriter::onAnimationInfoCallback);
+        if (id == 0) {
+            return false;
+        }
+        mSubscriptionId.store(id, std::memory_order_release);
+        return true;
     }
 
-    ~AnimationStateStreamWriter() override { mListener.reset(); }
-
     void OnCancel() override {
-        mListener.reset();
+        unsubscribe();
+        CloseWriter();
         Finish(::grpc::Status::CANCELLED);
     }
 
     void OnDone() override {
+        unsubscribe();
         CloseWriter();
-        mListener.reset();
         delete this;
     }
 
 private:
-    void onEvent(const VirtualSceneAnimationInfo& info) {
-        const char* eventScene = (info.scene && info.scene[0] != '\0')
-                                         ? info.scene
-                                         : "environment";
-        if (mScene != eventScene) {
+    static void onAnimationInfoCallback(void* context,
+                                        const VirtualSceneAnimationInfo* info) {
+        if (!context || !info) {
             return;
         }
+        static_cast<AnimationStateStreamWriter*>(context)->onAnimationInfo(
+                *info);
+    }
+
+    void onAnimationInfo(const VirtualSceneAnimationInfo& info) {
         const AnimationState nextState =
                 AnimationStateStream::toProtoAnimationState(info);
-        const std::lock_guard<std::mutex> lock(mEventLock);
-        if (!google::protobuf::util::MessageDifferencer::Equals(nextState,
-                                                                mLastState)) {
+        const std::lock_guard<std::mutex> lock(mStateLock);
+        if (!mHasEmitted || !google::protobuf::util::MessageDifferencer::Equals(
+                                    nextState, mLastState)) {
+            mHasEmitted = true;
             mLastState = nextState;
             Write(nextState);
         }
     }
 
-    std::string mScene;
-    std::mutex mEventLock;
+    void unsubscribe() {
+        const uint64_t id =
+                mSubscriptionId.exchange(0, std::memory_order_acq_rel);
+        if (id != 0 && mAgent && mAgent->unsubscribeAnimationInfo) {
+            mAgent->unsubscribeAnimationInfo(id);
+        }
+    }
+
+    const QAndroidVirtualSceneAgent* mAgent = nullptr;
+    std::atomic<uint64_t> mSubscriptionId{0};
+    std::mutex mStateLock;
+    bool mHasEmitted = false;
     AnimationState mLastState;
-    std::unique_ptr<Listener> mListener;
 };
 
 AnimationStateStream::AnimationStateStream(
@@ -202,23 +214,34 @@ AnimationState AnimationStateStream::toProtoAnimationState(
 ::grpc::ServerWriteReactor<AnimationState>*
 AnimationStateStream::streamAnimationState(
         const AnimationStateTarget* request) {
-    if (!mAgent || !mAgent->getAnimationInfo) {
+    if (!mAgent || !mAgent->subscribeAnimationInfo ||
+        !mAgent->unsubscribeAnimationInfo) {
         return new ErrorAnimationStateWriteReactor(::grpc::Status(
                 ::grpc::StatusCode::UNIMPLEMENTED,
-                "streamAnimationState not supported by this agent"));
+                "Failed to start animation state stream: "
+                "QAndroidVirtualSceneAgent animation subscription is not "
+                "implemented; verify virtual scene support is enabled."));
     }
 
-    VirtualSceneAnimationInfo info = {};
-    if (!mAgent->getAnimationInfo(request->scene().c_str(), &info)) {
-        return new ErrorAnimationStateWriteReactor(
-                ::grpc::Status(::grpc::StatusCode::INVALID_ARGUMENT,
-                               "Unknown scene: " + request->scene()));
+    auto* writer = new AnimationStateStreamWriter(mAgent);
+    if (!writer->start(request->scene().c_str())) {
+        delete writer;
+        if (isKnownAnimationScene(request->scene())) {
+            return new ErrorAnimationStateWriteReactor(::grpc::Status(
+                    ::grpc::StatusCode::UNIMPLEMENTED,
+                    "Failed to start animation state stream for scene '" +
+                            request->scene() +
+                            "': agent rejected animation subscription; verify "
+                            "virtual scene streaming is supported."));
+        }
+        return new ErrorAnimationStateWriteReactor(::grpc::Status(
+                ::grpc::StatusCode::INVALID_ARGUMENT,
+                "Failed to start animation state stream for scene '" +
+                        request->scene() +
+                        "': unknown scene; specify \"\" or \"" VIRTUAL_SCENE_ENVIRONMENT_NAME
+                        "\"."));
     }
-
-    std::string targetScene =
-            request->scene().empty() ? "environment" : request->scene();
-    return new AnimationStateStreamWriter(mAgent, std::move(targetScene),
-                                          toProtoAnimationState(info));
+    return writer;
 }
 
 }  // namespace control

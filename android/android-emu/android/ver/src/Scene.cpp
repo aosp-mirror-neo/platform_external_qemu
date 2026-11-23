@@ -23,6 +23,7 @@
 #include <fstream>
 #include <limits>
 #include <memory>
+#include <system_error>
 
 // TODO(virtualscene): provide gps settings via VirtualSceneManager and
 //  avoid adding gps dependencies to VER library.
@@ -55,27 +56,47 @@ namespace fs = std::filesystem;
 #define W(...) dwarning(__VA_ARGS__)
 #define D(...) dprint(__VA_ARGS__)
 
+namespace {
+
+std::string pathToUtf8(const fs::path& path) {
+    const auto u8 = path.u8string();
+    return std::string(u8.begin(), u8.end());
+}
+
+}  // namespace
+
 // Function to find fullpath from a filename for the scene
 // Scene filenames can be provided as fullpaths, or local
 // paths based on the basePaths argument.
 std::string resolveSceneFilename(const std::string& sceneFilename,
                                  const std::vector<fs::path>& basePaths) {
+    if (sceneFilename.empty()) {
+        return "";
+    }
+
+    const fs::path inputPath(
+            PathUtils::asUnicodePath(sceneFilename.c_str()).c_str());
+
     // Check if it's a fullpath
-    fs::path inputPath(sceneFilename);
-    if (inputPath.is_absolute() && fs::exists(inputPath)) {
-        return inputPath.string();
+    std::error_code ec;
+    if (inputPath.is_absolute() && fs::exists(inputPath, ec) && !ec) {
+        return pathToUtf8(inputPath);
     }
 
     // Try search directories, e.g. AVD folder, resources/ folder..etc
     for (const fs::path& basePath : basePaths) {
-        fs::path searchPath = fs::path(basePath) / inputPath;
-        if (fs::exists(searchPath)) {
-            return fs::absolute(searchPath).string();
+        const fs::path searchPath = basePath / inputPath;
+        ec.clear();
+        if (fs::exists(searchPath, ec) && !ec) {
+            const fs::path absPath = fs::absolute(searchPath, ec);
+            return pathToUtf8(!ec ? absPath : searchPath);
         }
     }
 
-    if (fs::exists(inputPath)) {
-        return fs::absolute(inputPath).string();
+    ec.clear();
+    if (fs::exists(inputPath, ec) && !ec) {
+        const fs::path absPath = fs::absolute(inputPath, ec);
+        return pathToUtf8(!ec ? absPath : inputPath);
     }
 
     dwarning("Could not resolve environment scene filename '%s'",
