@@ -23,6 +23,8 @@
 
 ANDROID_BEGIN_HEADER
 
+bool isAndroidSerialNo(const char* serialno);
+
 std::vector<std::pair<std::string, std::string>>
 getUserspaceBootProperties(const AndroidOptions* opts,
                            const char* targetArch,

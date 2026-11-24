@@ -15,6 +15,7 @@
 #include <algorithm>  // for replace_if
 #include <map>        // for dedup user options
 #include <ostream>    // for operator<<, ostream
+#include <regex>
 #include <string>     // for string, operator+
 
 #include "android/avd/info.h"
@@ -44,6 +45,20 @@ static const char kSysfsAndroidDtDirDtb[] =
 using android::base::splitTokens;
 using android::base::StringFormat;
 using android::base::System;
+
+bool isAndroidSerialNo(const char* serialno) {
+    static constexpr char kPattern[] = "^[a-zA-Z0-9._,-]+$";
+    static const std::regex regex(kPattern);
+    if (serialno && std::regex_match(serialno, regex)) {
+        return true;
+    }
+    if (VERBOSE_CHECK(init)) {
+        dprint("Invalid serialno %s. The value of this field MUST be encodable "
+               "as 7-bit ASCII and match the regular expression \"%s\"",
+               serialno ? serialno : "(null)", kPattern);
+    }
+    return false;
+}
 
 std::string getDeviceStateString(const AndroidHwConfig* hw) {
     const bool not_pixel_fold = !android_foldable_is_pixel_fold();

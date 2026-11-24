@@ -137,7 +137,6 @@ extern "C" {
 #include <unistd.h>
 #endif
 #include <algorithm>
-#include <regex>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -915,19 +914,6 @@ static void enableSignalTermination() {
 static bool isCrostini() {
     struct stat buf;
     return is_linux && stat("/dev/.cros_milestone", &buf) == 0;
-}
-
-static bool isAndroidSerialNo(const char* serialno) {
-    static constexpr char kPattern[] = "^[a-zA-Z0-9._-,]+$";
-    std::regex regex(kPattern);
-    if (serialno && std::regex_match(serialno, regex)) {
-        return true;
-    } else {
-        D("Invalid serialno %s. The value of this field MUST be encodable as "
-          "7-bit ASCII and match the regular expression \"%s\"\n",
-          serialno, kPattern);
-        return false;
-    }
 }
 
 }  // namespace
