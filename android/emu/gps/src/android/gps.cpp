@@ -21,6 +21,8 @@
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
+#include <algorithm>
+#include <atomic>
 #include <memory>
 
 using android::emulation::PassiveGpsUpdater;
@@ -28,8 +30,12 @@ using android::emulation::PassiveGpsUpdater;
 CSerialLine* android_gps_serial_line;
 // Set to true to ping guest for location updates every few seconds
 static bool s_enable_passive_location_update = true;
-static bool s_enable_gps_signal = true;
+// Written by the UI and gRPC threads, read by the passive updater thread.
+static std::atomic<bool> s_enable_gps_signal{true};
 static bool s_enable_gnssgrpcv1 = false;
+
+// The GGA satellite count field holds at most two digits.
+static constexpr int kMaxGgaSatellites = 99;
 
 // Lock hierarchy:
 //   VmLock (BQL) -> s_set_location_mutex -> g_qemud_client_global_lock
@@ -173,6 +179,8 @@ static void send_location_to_device_internal(double latitude,
     int lngDeg, lngMin, lngFraction;
     char hemiNS, hemiEW;
     int hh = 0, mm = 0, ss = 0;
+    // Read once so both sentences agree if the signal is toggled meanwhile.
+    const bool hasSignal = s_enable_gps_signal.load();
 
     // GPGGA format overview:
     //    time of fix      123519     12:35:19 UTC
@@ -223,8 +231,12 @@ static void send_location_to_device_internal(double latitude,
     stralloc_add_format(msgStr, ",%02d%02d.%04d,%c", lngDeg, lngMin,
                         lngFraction, hemiEW);
 
-    // Bogus fix quality (1), satellite count, and bogus dilution
-    stralloc_add_format(msgStr, ",1,6,");
+    // Fix quality, satellite count and an empty dilution field. Without a
+    // signal there is no fix and no satellite in use.
+    const int fixQuality = hasSignal ? 1 : 0;
+    const int satellites =
+            hasSignal ? std::clamp(nSatellites, 0, kMaxGgaSatellites) : 0;
+    stralloc_add_format(msgStr, ",%d,%d,", fixQuality, satellites);
 
     // Altitude (to 0.1 meter precision) + bogus diff
     // Make sure elevation is formatted with a decimal point instead of comma.
@@ -297,7 +309,7 @@ static void send_location_to_device_internal(double latitude,
     }
 
     // Send it
-    if (s_enable_gps_signal) {
+    if (hasSignal) {
         android_gps_send_nmea(stralloc_cstr(rmcStr));
     }
 
@@ -430,9 +442,9 @@ void android_gps_set_send_nmea_func(void* fptr) {
 }
 
 bool android_gps_get_gps_signal() {
-    return s_enable_gps_signal;
+    return s_enable_gps_signal.load();
 }
 
 void android_gps_set_gps_signal(bool enable) {
-    s_enable_gps_signal = enable;
+    s_enable_gps_signal.store(enable);
 }

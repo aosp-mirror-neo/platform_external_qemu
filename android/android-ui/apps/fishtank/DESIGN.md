@@ -78,7 +78,7 @@ Fishtank is an ongoing project, and not all emulator agents are fully implemente
 | Agent | Status | Notes |
 | :--- | :--- | :--- |
 | **User Event** | ✅ Full | Key, Mouse, Touch, Wheel, and Rotary events are forwarded via gRPC stream. |
-| **Location** | 🟡 Partial | `gpsSendLoc` and `gpsGetLoc` are implemented. NMEA and GNSS specific calls are currently `NOT_IMPLEMENTED`. |
+| **Location** | 🟡 Partial | `gpsSendLoc`, `gpsGetLoc` and the GPS signal switch are implemented. NMEA and GNSS specific calls are currently `NOT_IMPLEMENTED`. |
 | **Clipboard** | ✅ Full | Bi-directional clipboard sync is implemented using gRPC streaming and unary calls. |
 | **Battery** | ❌ None | All calls are currently `NOT_IMPLEMENTED`. |
 | **Sensors** | ✅ Full | All physical parameter and sensor calls are implemented and forwarded via gRPC. Includes a background polling mechanism for physical state changes. |
