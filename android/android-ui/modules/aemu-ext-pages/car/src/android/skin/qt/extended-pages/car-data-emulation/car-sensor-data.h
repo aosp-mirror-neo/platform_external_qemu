@@ -23,6 +23,8 @@
 #include <memory>      // for unique_ptr
 #include <string>      // for string
 
+#undef ERROR
+#undef ERROR_INVALID_OPERATION
 #include "VehicleHalProto.pb.h"  // for EmulatorMessage
 #include "ui_car-sensor-data.h"                          // for CarSensorData
 

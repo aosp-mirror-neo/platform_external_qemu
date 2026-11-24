@@ -22,6 +22,7 @@
 
 // TODO: (b/120444474) rename ERROR_INVALID_OPERATION & remove this, since it is
 // defined in windows.h & redefined in VehicleHalProto.proto, causing conflicts.
+#undef ERROR
 #undef ERROR_INVALID_OPERATION
 #include "VehicleHalProto.pb.h"
 #include "host-common/feature_control.h"
