@@ -12,6 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#include <errno.h>
+#ifndef _WIN32
+#include <sys/socket.h>
+#endif
 #include <mutex>
 #include <vector>
 #include <android-qemu2-glue/emulation/virtio_vsock_transport.h>
@@ -46,6 +50,11 @@ struct VsockUnixSocketTransport : public IVsockNewTransport {
             loopIo_dontWantWrite(mIO);
             return -1;
         }
+        if (mWriteClosed) {
+            // Host write half failed while host-to-guest reads are still
+            // draining; drop late guest bytes without aborting the stream.
+            return size;
+        }
         mGuestToHostBuf.append(data, size);
 
         loopIo_wantWrite(mIO);
@@ -76,56 +85,129 @@ struct VsockUnixSocketTransport : public IVsockNewTransport {
         return std::make_shared<VsockUnixSocketTransport>(key, fd);
     }
 
+    enum class ReadStatus {
+        WouldBlock,
+        Backpressured,
+        StreamGone,
+        Closed,
+    };
+
+    static bool hasUnreadBytes(const int fd) {
+        char peek;
+        ssize_t n;
+        do {
+            n = recv(fd, &peek, 1, MSG_PEEK | MSG_DONTWAIT);
+        } while (n < 0 && errno == EINTR);
+        return n > 0;
+    }
+
+    static bool shouldCloseAfterReadDrain(const int fd,
+                                          const ReadStatus status) {
+        return status == ReadStatus::WouldBlock ||
+               (status == ReadStatus::Backpressured && !hasUnreadBytes(fd));
+    }
+
+    void disableWrites() {
+        std::lock_guard<std::mutex> guard(mGuestToHostMutex);
+        mWriteClosed = true;
+        mGuestToHostBuf.clear(true);
+        loopIo_dontWantWrite(mIO);
+    }
+
+    void closeFromHost() {
+        loopIo_dontWantRead(mIO);
+        disableWrites();
+        // Release the stream on the vsock device before setting mClosed = true
+        // so concurrent guest writes while waiting on VmLock drop cleanly via
+        // mWriteClosed instead of aborting mHostToGuestBuf draining.
+        // ioFuncStatic holds a shared_ptr pin on the stack, so
+        // ~VsockUnixSocketTransport() (and loopIo_free(mIO)) will run safely
+        // on this looper thread once ioFuncStatic returns.
+        virtio_vsock_host_to_guest_close(mKey);
+        std::lock_guard<std::mutex> guard(mGuestToHostMutex);
+        mClosed = true;
+    }
+
+    ReadStatus drainReads(const int fd, char* buf, const size_t bufCap) {
+        while (true) {
+            const int n = socket_recv(fd, buf, bufCap);
+            if (n > 0) {
+                constexpr size_t kLargeBuffer = size_t(64) << 20;
+                const size_t bufSize =
+                        virtio_vsock_host_to_guest_send(mKey, buf, n);
+                if (bufSize == 0) {
+                    return ReadStatus::StreamGone;
+                }
+                if (bufSize >= kLargeBuffer) {
+                    return ReadStatus::Backpressured;
+                }
+                continue;
+            }
+            if (n == 0 || (errno != EAGAIN && errno != EWOULDBLOCK)) {
+                closeFromHost();
+                return ReadStatus::Closed;
+            }
+            return ReadStatus::WouldBlock;
+        }
+    }
+
+    void drainWrites(const int fd,
+                     char* buf,
+                     const size_t bufCap,
+                     const bool readBackpressured) {
+        while (true) {
+            size_t size;
+            {
+                std::lock_guard<std::mutex> guard(mGuestToHostMutex);
+                const auto chunk = mGuestToHostBuf.peek();
+                size = std::min(bufCap, chunk.second);
+                if (size == 0) {
+                    loopIo_dontWantWrite(mIO);
+                    return;
+                }
+                memcpy(buf, chunk.first, size);
+            }
+
+            const int sent = socket_send(fd, buf, size);
+            if (sent < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
+                disableWrites();
+                const ReadStatus status =
+                        readBackpressured ? ReadStatus::Backpressured
+                                          : drainReads(fd, buf, bufCap);
+                if (shouldCloseAfterReadDrain(fd, status)) {
+                    closeFromHost();
+                }
+                return;
+            }
+            if (sent <= 0) {
+                return;
+            }
+            std::lock_guard<std::mutex> guard(mGuestToHostMutex);
+            mGuestToHostBuf.consume(sent);
+        }
+    }
+
     void ioFunc(const int fd, const unsigned events) {
         char buf[16384];
+        bool readBackpressured = false;
 
         if (events & LOOP_IO_READ) {
-            while (true) {
-                const int n = socket_recv(fd, buf, sizeof(buf));
-
-                if (n > 0) {
-                    constexpr size_t kLargeBuffer = size_t(64) << 20;
-                    const size_t bufSize =
-                            virtio_vsock_host_to_guest_send(mKey, buf, n);
-                    if (bufSize >= kLargeBuffer || bufSize == 0) {
-                        break;
-                    }
-                } else if (n == 0) {
-                    loopIo_dontWantRead(mIO);
-                    loopIo_dontWantWrite(mIO);
-                    // virtio_vsock_host_to_guest_close(mKey);
-                    // loopIo_free(mIO) will be called from this thread
-                    std::lock_guard<std::mutex> guard(mGuestToHostMutex);
-                    mClosed = true;
-                    return;
-                } else {
-                    break;
-                }
+            const ReadStatus status = drainReads(fd, buf, sizeof(buf));
+            if (status == ReadStatus::Closed ||
+                status == ReadStatus::StreamGone) {
+                return;
             }
+            if (mWriteClosed && shouldCloseAfterReadDrain(fd, status)) {
+                // A prior fatal write error deferred closing until unread
+                // host-to-guest bytes finished draining.
+                closeFromHost();
+                return;
+            }
+            readBackpressured = (status == ReadStatus::Backpressured);
         }
 
         if (events & LOOP_IO_WRITE) {
-            while (true) {
-                size_t size;
-                {
-                    std::lock_guard<std::mutex> guard(mGuestToHostMutex);
-                    const auto chunk = mGuestToHostBuf.peek();
-                    size = std::min(sizeof(buf), chunk.second);
-                    if (size > 0) {
-                        memcpy(buf, chunk.first, size);
-                    } else {
-                        loopIo_dontWantWrite(mIO);
-                        break;
-                    }
-                }
-
-                const int sent = socket_send(fd, buf, size);
-                if (sent <= 0) {
-                    break;
-                }
-                std::lock_guard<std::mutex> guard(mGuestToHostMutex);
-                mGuestToHostBuf.consume(sent);
-            }
+            drainWrites(fd, buf, sizeof(buf), readBackpressured);
         }
     }
 
@@ -157,6 +239,7 @@ struct VsockUnixSocketTransport : public IVsockNewTransport {
     LoopIo* mIO = nullptr;
     SocketBuffer mGuestToHostBuf;
     bool mClosed = false;
+    bool mWriteClosed = false;
     mutable std::mutex mGuestToHostMutex;
 };
 #endif
