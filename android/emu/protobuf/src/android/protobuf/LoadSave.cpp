@@ -11,7 +11,6 @@
 
 #include "android/protobuf/LoadSave.h"
 
-#include "aemu/base/files/PathUtils.h"
 #include "aemu/base/files/ScopedFd.h"
 #include "aemu/base/memory/ScopedPtr.h"
 #include "aemu/base/Log.h"
@@ -22,12 +21,12 @@
 
 #include "google/protobuf/io/zero_copy_stream_impl.h"
 
+#include <string>
 #include <string_view>
 
 #include <fcntl.h>
 #include <sys/mman.h>
 
-using android::base::c_str;
 using android::base::makeCustomScopedPtr;
 using android::base::ScopedCPtr;
 using android::base::ScopedFd;
@@ -40,8 +39,9 @@ namespace protobuf {
 ProtobufLoadResult loadProtobufFileImpl(std::string_view fileName,
                                         System::FileSize* bytesUsed,
                                         ProtobufLoadCallback loadCb) {
-    const auto file = ScopedFd(
-            path_open(c_str(fileName), O_RDONLY | O_BINARY | O_CLOEXEC, 0644));
+    const auto file = ScopedFd(path_open(
+            std::string(fileName).c_str(), O_RDONLY | O_BINARY | O_CLOEXEC,
+            0644));
 
     System::FileSize size;
     if (!System::get()->fileSize(file.get(), &size)) {
@@ -67,7 +67,7 @@ ProtobufSaveResult saveProtobufFileImpl(std::string_view fileName,
                                         ProtobufSaveCallback saveCb) {
     if (bytesUsed) *bytesUsed = 0;
 
-    const int fd = path_open(c_str(fileName),
+    const int fd = path_open(std::string(fileName).c_str(),
         O_WRONLY | O_BINARY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
     if (fd < 0) {
         LOG(ERROR) << "Error opening '" << fileName << "' for writing.";

@@ -565,8 +565,8 @@ static IniFile::DiskSize parseDiskSize(std::string_view valueStr,
 
     char* end;
     errno = 0;
-    auto safe_str = c_str(valueStr);
-    IniFile::DiskSize result = strtoll(safe_str, &end, 10);
+    const std::string safe_str(valueStr);
+    IniFile::DiskSize result = strtoll(safe_str.c_str(), &end, 10);
     bool malformed = (errno != 0);
     if (!malformed) {
         switch (*end) {

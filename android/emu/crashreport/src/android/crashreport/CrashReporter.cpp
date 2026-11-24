@@ -55,7 +55,6 @@
 #include <signal.h>
 #endif
 
-using android::base::c_str;
 using android::base::LazyInstance;
 using android::base::PathUtils;
 using android::base::System;
@@ -126,7 +125,8 @@ std::string_view CrashReporter::getUploadConsent() const {
 HangDetector& CrashReporter::hangDetector() {
     if (!mHangDetector) {
         mHangDetector = std::make_unique<HangDetector>([](auto message) {
-            CrashReporter::get()->GenerateDumpAndDie(c_str(message));
+            CrashReporter::get()->GenerateDumpAndDie(
+                    std::string(message).c_str());
         });
     }
 

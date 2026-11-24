@@ -78,7 +78,6 @@ struct StudioXml {
 };
 }  // namespace
 
-using android::base::c_str;
 using android::base::PathUtils;
 using android::base::stringLiteralLength;
 using android::base::System;
@@ -226,7 +225,7 @@ base::Version lastestAndroidStudioVersion() {
     }
     std::string basename;
     PathUtils::split(studio.data(), nullptr, &basename);
-    return extractAndroidStudioVersion(c_str(basename));
+    return extractAndroidStudioVersion(basename.c_str());
 }
 
 struct UpdateChannelInfo {

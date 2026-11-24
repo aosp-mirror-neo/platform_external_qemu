@@ -11,8 +11,7 @@
 
 #include "aemu/base/Uuid.h"
 
-#include "aemu/base/files/PathUtils.h"
-
+#include <string>
 #include <string_view>
 
 #ifdef _WIN32
@@ -50,7 +49,7 @@ Uuid::Uuid(std::string_view asString) {
 
     if (::UuidFromStringA(const_cast<unsigned char*>(
                                   reinterpret_cast<const unsigned char*>(
-                                          c_str(asString).get())),
+                                          std::string(asString).c_str())),
                           static_cast<UUID*>(dataPtr())) != RPC_S_OK) {
         *this = Uuid();
     }
@@ -98,7 +97,8 @@ Uuid::Uuid(std::string_view asString) {
     static_assert(sizeof(Uuid::data_t) >= sizeof(uuid_t),
                   "Uuid::data_t is too small on Posix");
 
-    if (uuid_parse(c_str(asString), static_cast<asSystem<uuid_t>>(dataPtr())) <
+    if (uuid_parse(std::string(asString).c_str(),
+                   static_cast<asSystem<uuid_t>>(dataPtr())) <
         0) {
         *this = Uuid();
     }

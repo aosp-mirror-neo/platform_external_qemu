@@ -20,9 +20,9 @@
 #include "android/utils/debug.h"
 #include "android/utils/path.h"
 
+#include <string>
 #include <string_view>
 
-using android::base::c_str;
 using android::base::DiskKind;
 using android::base::PathUtils;
 using android::base::StdioStream;
@@ -38,7 +38,8 @@ Saver::Saver(const Snapshot& snapshot,
              bool ramFileShared,
              bool isRemapping)
     : mStatus(OperationStatus::Error), mSnapshot(snapshot) {
-    if (path_mkdir_if_needed_no_cow(c_str(mSnapshot.dataDir()), 0777) != 0) {
+    if (path_mkdir_if_needed_no_cow(std::string(mSnapshot.dataDir()).c_str(),
+                                    0777) != 0) {
         return;
     }
     {
@@ -136,7 +137,7 @@ Saver::~Saver() {
     mRamSaver.clear();
     mTextureSaver.reset();
     if (deleteDirectory) {
-        path_delete_dir(c_str(mSnapshot.dataDir()));
+        path_delete_dir(std::string(mSnapshot.dataDir()).c_str());
     }
 }
 
@@ -193,7 +194,7 @@ void Saver::cancel() {
     }
 
     // TODO next: texture save cancel
-    path_delete_dir(c_str(mSnapshot.dataDir()));
+    path_delete_dir(std::string(mSnapshot.dataDir()).c_str());
 
     mSnapshot.saveFailure(FailureReason::Canceled);
 }
