@@ -115,6 +115,7 @@ extern "C" {
 #include "android-qemu2-glue/emulation/virtio-input-multi-touch.h"
 #include "android-qemu2-glue/emulation/virtio-input-rotary.h"
 #include "android-qemu2-glue/proxy/slirp_proxy.h"
+#include "android-qemu2-glue/utils/uwb_device.h"
 #include "android/gps/PassiveGpsUpdater.h"
 #include "android/ui-emu-agent.h"
 
@@ -3023,7 +3024,7 @@ extern "C" int main(int argc, char** argv) {
             dprint("Uwb requested by %s",
                    feature_is_enabled(kFeature_Uwb) ? "user" : "guest");
             args.add2("-chardev", "netsim,id=uwb");
-            if (uwb_dev && std::string_view(uwb_dev.get()) == "/dev/uwb0") {
+            if (android::qemu2::UseUwbVirtserialport(*avd)) {
                 args.add2("-device", "virtserialport,chardev=uwb,name=uwb");
             } else {
                 args.add2("-device", "virtconsole,chardev=uwb,name=uwb");
