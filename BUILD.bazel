@@ -3,7 +3,7 @@
 
 load("@bazel_skylib//rules:common_settings.bzl", "string_flag")
 load("@goldfish_build//rules:windows_resources.bzl", "windows_manifest_resource", "windows_resources")
-load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library", "objc_library")
+load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library", "cc_test", "objc_library")
 load("@rules_license//rules:license.bzl", "license")
 load("@rules_python//python:defs.bzl", "py_binary")
 load("google/build/cc_interface_binary.bzl", "cc_headers_only", "cc_interface_binary")
@@ -727,11 +727,52 @@ test_suite(
     ],
 )
 
+# CI runs this suite on every host through @goldfish//emulator:qtest.
 test_suite(
     name = "qtest",
     tests = [
         ":qtest_aarch64",
         ":qtest_x86_64",
+        ":unit_tests",
+    ],
+)
+
+# find_ram_offset() gap search (system/ram-gap.c, b/586072006). The QEMU
+# binaries build ram-gap.c with the rest of system/; this library builds it
+# for ram_gap_test and ram_gap_perf.
+cc_library(
+    name = "ram-gap",
+    srcs = ["system/ram-gap.c"],
+    hdrs = ["include/system/ram-gap.h"],
+    implementation_deps = [":qemu-headers"],
+    strip_include_prefix = "include",
+)
+
+cc_test(
+    name = "ram_gap_test",
+    size = "small",
+    srcs = ["google/tests/ram_gap_test.cc"],
+    deps = [
+        ":ram-gap",
+        "@googletest//:gtest_main",
+    ],
+)
+
+# Host unit tests that need no qemu-system binary.
+test_suite(
+    name = "unit_tests",
+    tests = [":ram_gap_test"],
+    visibility = ["//visibility:public"],
+)
+
+cc_binary(
+    name = "ram_gap_perf",
+    testonly = True,
+    srcs = ["google/tests/ram_gap_perf.cc"],
+    tags = ["benchmark"],
+    deps = [
+        ":ram-gap",
+        "@google_benchmark//:benchmark",
     ],
 )
 
@@ -7091,6 +7132,7 @@ cc_library(
         "system/qdev-monitor.c",
         "system/qtest.c",
         "system/ram-block-attributes.c",
+        "system/ram-gap.c",
         "system/rtc.c",
         "system/runstate.c",
         "system/runstate-action.c",
@@ -8487,6 +8529,7 @@ cc_library(
         "system/qdev-monitor.c",
         "system/qtest.c",
         "system/ram-block-attributes.c",
+        "system/ram-gap.c",
         "system/rtc.c",
         "system/runstate.c",
         "system/runstate-action.c",
@@ -9562,6 +9605,7 @@ cc_library(
         "system/qdev-monitor.c",
         "system/qtest.c",
         "system/ram-block-attributes.c",
+        "system/ram-gap.c",
         "system/rtc.c",
         "system/runstate.c",
         "system/runstate-action.c",
@@ -10430,6 +10474,7 @@ cc_library(
         "system/qdev-monitor.c",
         "system/qtest.c",
         "system/ram-block-attributes.c",
+        "system/ram-gap.c",
         "system/rtc.c",
         "system/runstate.c",
         "system/runstate-action.c",
@@ -11476,6 +11521,7 @@ cc_library(
         "system/qdev-monitor.c",
         "system/qtest.c",
         "system/ram-block-attributes.c",
+        "system/ram-gap.c",
         "system/rtc.c",
         "system/runstate.c",
         "system/runstate-action.c",
@@ -12202,6 +12248,7 @@ cc_library(
         "system/qdev-monitor.c",
         "system/qtest.c",
         "system/ram-block-attributes.c",
+        "system/ram-gap.c",
         "system/rtc.c",
         "system/runstate.c",
         "system/runstate-action.c",

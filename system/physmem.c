@@ -44,6 +44,7 @@
 #include "system/tcg.h"
 #include "system/qtest.h"
 #include "system/physmem.h"
+#include "system/ram-gap.h"
 #include "system/ramblock.h"
 #include "qemu/timer.h"
 #include "qemu/config-file.h"
@@ -1788,52 +1789,60 @@ static void *file_ram_alloc(RAMBlock *block,
 }
 #endif
 
+static void find_ram_offset_trace(void *opaque, uint64_t candidate,
+                                  uint64_t offset, uint64_t next,
+                                  uint64_t mingap)
+{
+    const ram_addr_t *size = opaque;
+
+    trace_find_ram_offset_loop(*size, candidate, offset, next, mingap);
+}
+
 /* Allocate space within the ram_addr_t space that governs the
  * dirty bitmaps.
  * Called with the ramlist lock held.
  */
 static ram_addr_t find_ram_offset(ram_addr_t size)
 {
-    RAMBlock *block, *next_block;
-    ram_addr_t offset = RAM_ADDR_MAX, mingap = RAM_ADDR_MAX;
+    RamGapBlock stack_blocks[RAM_GAP_STACK_BLOCKS]; /* 16 KiB */
+    g_autofree RamGapBlock *heap_blocks = NULL;
+    RamGapBlock *blocks = stack_blocks;
+    size_t n = 0;
+    RAMBlock *block;
+    uint64_t offset;
 
     assert(size != 0); /* it would hand out same offset multiple times */
+    /* ram_gap_find() works in uint64_t and returns UINT64_MAX for no fit. */
+    QEMU_BUILD_BUG_ON(RAM_ADDR_MAX != UINT64_MAX);
 
     if (QLIST_EMPTY_RCU(&ram_list.blocks)) {
         return 0;
     }
 
+    /* The ramlist lock keeps the list the same between the two walks. */
     RAMBLOCK_FOREACH(block) {
-        ram_addr_t candidate, next = RAM_ADDR_MAX;
-
-        /* Align blocks to start on a 'long' in the bitmap
-         * which makes the bitmap sync'ing take the fast path.
-         */
-        candidate = block->offset + block->max_length;
-        candidate = ROUND_UP(candidate, BITS_PER_LONG << TARGET_PAGE_BITS);
-
-        /* Search for the closest following block
-         * and find the gap.
-         */
-        RAMBLOCK_FOREACH(next_block) {
-            if (next_block->offset >= candidate) {
-                next = MIN(next, next_block->offset);
-            }
-        }
-
-        /* If it fits remember our place and remember the size
-         * of gap, but keep going so that we might find a smaller
-         * gap to fill so avoiding fragmentation.
-         */
-        if (next - candidate >= size && next - candidate < mingap) {
-            offset = candidate;
-            mingap = next - candidate;
-        }
-
-        trace_find_ram_offset_loop(size, candidate, offset, next, mingap);
+        n++;
+    }
+    if (n > ARRAY_SIZE(stack_blocks)) {
+        heap_blocks = g_new(RamGapBlock, n);
+        blocks = heap_blocks;
+    }
+    n = 0;
+    RAMBLOCK_FOREACH(block) {
+        blocks[n].offset = block->offset;
+        blocks[n].max_length = block->max_length;
+        n++;
     }
 
-    if (offset == RAM_ADDR_MAX) {
+    /*
+     * Align blocks to start on a 'long' in the bitmap, which makes the
+     * bitmap sync'ing take the fast path. The smallest gap that fits
+     * wins, to avoid fragmentation.
+     */
+    offset = ram_gap_find(blocks, n, size, BITS_PER_LONG << TARGET_PAGE_BITS,
+                          find_ram_offset_trace, &size);
+
+    if (offset == UINT64_MAX) {
         fprintf(stderr, "Failed to find gap of requested size: %" PRIu64 "\n",
                 (uint64_t)size);
         abort();
