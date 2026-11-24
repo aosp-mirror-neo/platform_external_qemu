@@ -15,7 +15,7 @@
 //
 // SensorSessionPlayback provides apis to load/replay the sensor files generated
 // by sensor record apk. Sensor files are proto binary, proto is defined in
-// android/android-emu/android/emulation/proto/sensor_session.proto
+// hardware/google/aemu/protos/services/incubating/car/sensor_session.proto
 // The sensor records are not sorted in the proto binary, they will be sorted in
 // LoadFrom function.
 //
