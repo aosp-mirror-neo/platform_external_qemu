@@ -24,7 +24,6 @@
 #include <stdio.h>
 
 using android::base::IniFile;
-using android::base::c_str;
 using android::base::pj;
 
 
@@ -154,21 +153,21 @@ void generateAvdWithDefaults(std::string_view avdName,
     std::string skinDir =
         pj({sdkRootPath.data(), "skins", "nexus_5x"});
 
-    auto cWrapSdkHomePath = c_str(sdkHomePath);
-    auto cWrapAndroidTarget = c_str(androidTarget);
-    auto cWrapAvdName = c_str(avdName);
-    auto cWrapAbi = c_str(abi);
+    const std::string cWrapSdkHomePath(sdkHomePath);
+    const std::string cWrapAndroidTarget(androidTarget);
+    const std::string cWrapAvdName(avdName);
+    const std::string cWrapAbi(abi);
 
     AvdGenerateInfo genInfo = {
         // sdk home dir, target
-        cWrapSdkHomePath,
-        cWrapAndroidTarget,
+        cWrapSdkHomePath.c_str(),
+        cWrapAndroidTarget.c_str(),
 
         // config.ini
-        /* AvdId */ cWrapAvdName,
+        /* AvdId */ cWrapAvdName.c_str(),
         /* PlayStore.enabled */ "false",
-        /* abi.type */ cWrapAbi,
-        /* avd.ini.displayname */ cWrapAvdName,
+        /* abi.type */ cWrapAbi.c_str(),
+        /* avd.ini.displayname */ cWrapAvdName.c_str(),
         /* avd.ini.encoding */ "UTF-8",
         /* disk.dataPartition.size */ "1M",
         /* fastboot.chosenSnapshotFile */ "",

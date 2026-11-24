@@ -33,7 +33,7 @@ Loader::Loader(const Snapshot& snapshot, int error)
         return;
     }
 
-    if (!path_is_dir(base::c_str(mSnapshot.dataDir()))) {
+    if (!path_is_dir(std::string(mSnapshot.dataDir()).c_str())) {
         return;
     }
 

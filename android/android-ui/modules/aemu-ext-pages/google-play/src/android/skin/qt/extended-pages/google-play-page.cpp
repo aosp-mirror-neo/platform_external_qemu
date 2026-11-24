@@ -11,7 +11,6 @@
 
 #include "android/skin/qt/extended-pages/google-play-page.h"
 
-#include "aemu/base/files/PathUtils.h"
 #include "android/skin/qt/emulator-qt-window.h"        // for EmulatorQtWindow
 
 #include <qapplication.h>                  // for QApplication (ptr only), qApp
@@ -21,6 +20,7 @@
 #include <algorithm>                       // for find_if
 #include <functional>                      // for __base
 #include <iterator>                        // for end, begin
+#include <string>
 #include <string_view>
 
 #include "android/skin/qt/error-dialog.h"  // for showErrorDialog
@@ -36,7 +36,6 @@ class AdbInterface;
 }  // namespace emulation
 }  // namespace android
 
-using android::base::c_str;
 using android::emulation::GooglePlayServices;
 
 

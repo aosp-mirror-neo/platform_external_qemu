@@ -14,7 +14,6 @@
 
 #include "android/filesystems/ext4_resize.h"
 
-#include "aemu/base/files/PathUtils.h"
 #include "aemu/base/logging/Log.h"
 #include "android/base/system/System.h"
 #include "android/utils/path.h"
@@ -39,7 +38,6 @@ using android::base::Win32Utils;
 #include <sys/wait.h>
 #endif
 
-using android::base::c_str;
 using android::base::RunOptions;
 using android::base::System;
 
@@ -76,7 +74,7 @@ static auto runExt4Program(const std::string_view& program,
     std::string executable = System::get()->findBundledExecutable(program);
     if (executable.empty()) {
         derror("couldn't get path to %s binary",
-                c_str(program).get());
+                std::string(program).c_str());
         return -1;
     }
 
@@ -95,7 +93,7 @@ static auto runExt4Program(const std::string_view& program,
     }
     if (exitCode != 0) {
         derror("resizing partition %s failed with exit code %d",
-                c_str(program).get(), (int)exitCode);
+                std::string(program).c_str(), (int)exitCode);
         return exitCode;
     }
     return 0;

@@ -73,7 +73,6 @@
 
 static constexpr bool HAS_GFXSTREAM = true;
 
-using android::base::c_str;
 using android::base::endsWith;
 using android::base::IniFile;
 using android::base::makeCustomScopedPtr;
@@ -103,14 +102,14 @@ static void fillImageInfo(proto::Image::Type type,
                           proto::Image* image) {
     image->set_type(type);
     image->set_path(path ? path : "");
-    if (!path || std::string(path).empty() || !path_is_regular(c_str(path))) {
+    if (!path || std::string(path).empty() || !path_is_regular(path)) {
         image->set_present(false);
         return;
     }
 
     image->set_present(true);
     struct stat st;
-    if (!android_stat(c_str(path), &st)) {
+    if (!android_stat(path, &st)) {
         image->set_size(st.st_size);
         image->set_modification_time(st.st_mtime);
     }

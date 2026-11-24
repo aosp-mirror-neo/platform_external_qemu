@@ -671,7 +671,7 @@ public:
         return SetCurrentDirectoryW(directory_unicode.c_str());
 #else   // !_WIN32
         char currentDir[PATH_MAX];
-        return chdir(c_str(directory)) == 0;
+        return chdir(std::string(directory).c_str()) == 0;
 #endif  // !_WIN32
     }
 
@@ -1603,7 +1603,7 @@ public:
         const wchar_t* value = _wgetenv(varname_unicode.c_str());
         return value && value[0] != L'\0';
 #else
-        const char* value = getenv(c_str(varname));
+        const char* value = getenv(std::string(varname).c_str());
         return value && value[0] != '\0';
 #endif
     }
@@ -1697,7 +1697,7 @@ public:
         return Optional<std::string>(command.data());
       }
 
-      ScopedCPtr<char> exe(::path_search_exec(c_str(command)));
+      ScopedCPtr<char> exe(::path_search_exec(std::string(command).c_str()));
       if (exe && pathCanExec(exe.get())) {
         return Optional<std::string>(exe.get());
       }
@@ -2460,7 +2460,7 @@ int pathStat(std::string_view path, PathStat* st) {
 #ifdef _WIN32
     return _wstat64(win32Path(path).c_str(), st);
 #else   // !_WIN32
-    return HANDLE_EINTR(stat(c_str(path), st));
+    return HANDLE_EINTR(stat(std::string(path).c_str(), st));
 #endif  // !_WIN32
 }
 
@@ -2492,7 +2492,7 @@ int pathAccess(std::string_view path, int mode) {
 #ifdef _WIN32
     return _waccess(win32Path(path).c_str(), GetWin32Mode(mode));
 #else   // !_WIN32
-    return HANDLE_EINTR(android_access(c_str(path), mode));
+    return HANDLE_EINTR(android_access(std::string(path).c_str(), mode));
 #endif  // !_WIN32
 }
 
@@ -2565,7 +2565,7 @@ std::vector<std::string> System::scanDirInternal(std::string_view dirPath) {
         _findclose(findIndex);
     }
 #else  // !_WIN32
-    DIR* dir = ::opendir(c_str(dirPath));
+    DIR* dir = ::opendir(std::string(dirPath).c_str());
     if (dir) {
         for (;;) {
             struct dirent* entry = ::readdir(dir);
@@ -2593,7 +2593,7 @@ bool System::pathIsLinkInternal(std::string_view path) {
     return false;
 #else
     struct stat fileStatus;
-    if (lstat(c_str(path), &fileStatus)) {
+    if (lstat(std::string(path).c_str(), &fileStatus)) {
         return false;
     }
     return S_ISLNK(fileStatus.st_mode);
@@ -2768,7 +2768,7 @@ bool System::deleteFileInternal(std::string_view path) {
     Win32UnicodeString path_unicode(path.data());
     int remove_res = _wremove(path_unicode.c_str());
 #else
-    int remove_res = remove(c_str(path));
+    int remove_res = remove(std::string(path).c_str());
 #endif
 
 #ifdef _WIN32
@@ -2792,8 +2792,8 @@ bool System::pathFreeSpaceInternal(std::string_view path,
                                    FileSize* spaceInBytes) {
 #ifdef _WIN32
     ULARGE_INTEGER freeBytesAvailableToUser;
-    bool result = GetDiskFreeSpaceEx(c_str(path), &freeBytesAvailableToUser,
-                                     NULL, NULL);
+    bool result = GetDiskFreeSpaceEx(std::string(path).c_str(),
+                                     &freeBytesAvailableToUser, NULL, NULL);
     if (!result) {
         return false;
     }
@@ -2801,7 +2801,7 @@ bool System::pathFreeSpaceInternal(std::string_view path,
     return true;
 #else
     struct statvfs fsStatus;
-    int result = statvfs(c_str(path), &fsStatus);
+    int result = statvfs(std::string(path).c_str(), &fsStatus);
     if (result != 0) {
         return false;
     }
@@ -3217,7 +3217,7 @@ System::FileSize System::getFilePageSizeForPath(std::string_view path) {
     int ret;
 
     do {
-        ret = statfs(c_str(path), &fsStatus);
+        ret = statfs(std::string(path).c_str(), &fsStatus);
     } while (ret != 0 && errno == EINTR);
 
     if (ret != 0) {
@@ -3262,9 +3262,9 @@ void System::setEnvironmentVariable(std::string_view varname,
     _wputenv(Win32UnicodeString(envStr).release());
 #else
     if (varvalue.empty()) {
-        unsetenv(c_str(varname));
+        unsetenv(std::string(varname).c_str());
     } else {
-        setenv(c_str(varname), c_str(varvalue), 1);
+        setenv(std::string(varname).c_str(), std::string(varvalue).c_str(), 1);
     }
 #endif
 }
@@ -3280,7 +3280,7 @@ std::string System::getEnvironmentVariable(std::string_view varname) {
         return Win32UnicodeString::convertToUtf8(value);
     }
 #else
-    const char* value = getenv(c_str(varname));
+    const char* value = getenv(std::string(varname).c_str());
     if (!value) {
         value = "";
     }

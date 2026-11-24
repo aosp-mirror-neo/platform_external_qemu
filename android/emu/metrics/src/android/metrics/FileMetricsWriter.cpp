@@ -26,6 +26,7 @@
 #include "google_logs_publishing.pb.h"
 #include "android/metrics/studio_stats_wrapper.pb.h"
 
+#include <string>
 #include <string_view>
 
 #include <assert.h>
@@ -36,7 +37,6 @@
 #include <sys/types.h>
 
 using android::base::AutoLock;
-using android::base::c_str;
 using android::base::Looper;
 using android::base::makeCustomScopedPtr;
 using android::base::PathUtils;
@@ -113,7 +113,7 @@ static bool parseOpenFilename(std::string_view file,
 // owerwritten. On Windows rename() never overwrites target.
 static bool renameIfNotExists(std::string_view from, std::string_view to) {
 #ifdef _WIN32
-    return rename(c_str(from), c_str(to)) == 0;
+    return rename(std::string(from).c_str(), std::string(to).c_str()) == 0;
 #else
     if (System::get()->pathExists(to)) {
         return false;
@@ -121,7 +121,8 @@ static bool renameIfNotExists(std::string_view from, std::string_view to) {
     // There's a small chance of race condition here, but we don't actually
     // rename files in several threads, so it's OK.
     // TODO(zyy): use renameat2() on Linux to make it atomic.
-    if (HANDLE_EINTR(rename(c_str(from), c_str(to))) != 0) {
+    if (HANDLE_EINTR(rename(std::string(from).c_str(),
+                            std::string(to).c_str())) != 0) {
         return false;
     }
     return true;

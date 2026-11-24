@@ -11,15 +11,14 @@
 
 #include "android/snapshot/RamSnapshotTesting.h"
 
-#include "aemu/base/files/PathUtils.h"
 #include "aemu/base/files/StdioStream.h"
 #include "android/utils/file_io.h"
 
 #include <cstdlib>
 #include <random>
+#include <string>
 #include <string_view>
 
-using android::base::c_str;
 using android::base::StdioStream;
 
 
@@ -63,7 +62,7 @@ void saveRamSingleBlock(const RamSaver::Flags flags,
 }
 
 void loadRamSingleBlock(const RamBlock& block, std::string_view filename) {
-    auto ram = android_fopen(c_str(filename), "rb");
+    auto ram = android_fopen(std::string(filename).c_str(), "rb");
 
     RamLoader::RamBlockStructure emptyRamBlockStructure = {};
 
@@ -81,7 +80,7 @@ void incrementalSaveSingleBlock(const RamSaver::Flags flags,
                                 const RamBlock& blockToLoad,
                                 const RamBlock& blockToSave,
                                 std::string_view filename) {
-    auto ram = android_fopen(c_str(filename), "rb");
+    auto ram = android_fopen(std::string(filename).c_str(), "rb");
 
     RamLoader::RamBlockStructure emptyRamBlockStructure = {};
 
