@@ -24,7 +24,7 @@ if(WINDOWS_MSVC_X86_64)
            sim_access_rules.proto
            ${AEMU_PROTO_DIR}/services/snapshot/snapshot.proto
            snapshot_deps.proto
-           VehicleHalProto.proto
+           ${AEMU_PROTO_DIR}/services/incubating/car/VehicleHalProto.proto
            verified_boot_config.proto
            xr_emulator_conn.proto
            lights_conn.proto
@@ -54,7 +54,7 @@ else()
            sim_access_rules.proto
            ${AEMU_PROTO_DIR}/services/snapshot/snapshot.proto
            snapshot_deps.proto
-           VehicleHalProto.proto
+           ${AEMU_PROTO_DIR}/services/incubating/car/VehicleHalProto.proto
            verified_boot_config.proto
            xr_emulator_conn.proto
            lights_conn.proto

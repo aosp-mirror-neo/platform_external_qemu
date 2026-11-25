@@ -11,6 +11,7 @@
 #pragma once
 
 // TODO: (b/120444474) rename ERROR_INVALID_OPERATION & remove this undef
+#undef ERROR
 #undef ERROR_INVALID_OPERATION
 
 #include "android/base/system/System.h"
@@ -18,6 +19,7 @@
 #include "android/skin/qt/extended-pages/car-data-emulation/car-sensor-data.h"
 
 // TODO: (b/120444474) rename ERROR_INVALID_OPERATION & remove this undef
+#undef ERROR
 #undef ERROR_INVALID_OPERATION
 #include <qobjectdefs.h>
 #include <stdint.h>

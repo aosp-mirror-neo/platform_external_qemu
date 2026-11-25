@@ -18,6 +18,7 @@
 #include <ctime>
 
 // TODO: (b/120444474) rename ERROR_INVALID_OPERATION & remove this undef
+#undef ERROR
 #undef ERROR_INVALID_OPERATION
 #include "VehicleHalProto.pb.h"
 #include "aemu/base/Log.h"           // for DCHECK
