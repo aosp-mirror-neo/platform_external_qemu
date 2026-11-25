@@ -734,12 +734,18 @@ test_suite(
 )
 
 # find_ram_offset() gap search (system/ram-gap.c, b/586072006). The QEMU
-# binaries build ram-gap.c with the rest of system/; this library builds it
-# for ram_gap_test and ram_gap_perf.
+# binaries build ram-gap.c with the rest of system/ and interval-tree.c in
+# libqemuutil; this library builds both for ram_gap_test and ram_gap_perf.
 cc_library(
     name = "ram-gap",
-    srcs = ["system/ram-gap.c"],
-    hdrs = ["include/system/ram-gap.h"],
+    srcs = [
+        "system/ram-gap.c",
+        "util/interval-tree.c",
+    ],
+    hdrs = [
+        "include/qemu/interval-tree.h",
+        "include/system/ram-gap.h",
+    ],
     implementation_deps = [":qemu-headers"],
     strip_include_prefix = "include",
 )
