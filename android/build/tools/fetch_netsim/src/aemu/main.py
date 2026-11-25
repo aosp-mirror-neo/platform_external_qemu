@@ -41,17 +41,19 @@ TARGET_MAP = {
 }
 
 
-def run(cmd, dry_run: bool, cwd: Path = None):
+def run(cmd, dry_run: bool, cwd: Path = None, check: bool = False):
     """Executes a command in a specified working directory.
 
     Args:
         cmd: A list of strings representing the command to execute.
+        dry_run: Whether to skip execution and only log the command.
         cwd: An optional Path object representing the working directory. If
             None, the current working directory is used.
+        check: Whether to raise CalledProcessError on non-zero exit code.
 
     Raises:
-        subprocess.CalledProcessError: If the command exits with a non-zero
-            return code.
+        subprocess.CalledProcessError: If check is True and the command exits
+            with a non-zero return code.
     """
     if cwd:
         cwd = Path(cwd).absolute()
@@ -59,13 +61,144 @@ def run(cmd, dry_run: bool, cwd: Path = None):
     cmd = [str(c) for c in cmd]
     if dry_run:
         logging.warning("Dry run! Skipping: %s", " ".join(cmd))
-        return
+        return None
 
     logging.warning("Running: %s in %s", " ".join(cmd), cwd)
-    subprocess.run(
+    return subprocess.run(
         cmd,
         cwd=cwd,
+        check=check,
     )
+
+
+def get_git_remote(destination_dir: Path) -> str:
+    """Returns the preferred git remote name configured in destination_dir."""
+    result = subprocess.run(
+        ["git", "-C", str(destination_dir), "remote"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    remotes = [line.strip() for line in result.stdout.splitlines() if line.strip()]
+    if not remotes:
+        raise ValueError(f"No git remote configured in {destination_dir}")
+    return "goog" if "goog" in remotes else remotes[0]
+
+
+def is_shallow_repo(destination_dir: Path) -> bool:
+    """Returns True when destination_dir is inside a shallow git repository."""
+    result = subprocess.run(
+        [
+            "git",
+            "-C",
+            str(destination_dir),
+            "rev-parse",
+            "--is-shallow-repository",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return result.stdout.strip() == "true"
+
+
+def prepare_dest_branch(
+    destination_dir: Path,
+    branch_name: str,
+    dest_branch: str,
+    dry_run: bool,
+) -> None:
+    """Fetches dest_branch and creates a local repo branch tracking it."""
+    if dry_run:
+        run(
+            ["repo", "start", branch_name],
+            dry_run=dry_run,
+            cwd=destination_dir,
+        )
+        return
+
+    remote = get_git_remote(destination_dir)
+    remote_ref = f"refs/remotes/{remote}/{dest_branch}"
+    fetch_cmd = ["git", "-C", str(destination_dir), "fetch"]
+    if is_shallow_repo(destination_dir):
+        fetch_cmd.append("--depth=1")
+    fetch_cmd.extend([remote, f"+refs/heads/{dest_branch}:{remote_ref}"])
+    run(fetch_cmd, dry_run=dry_run, check=True)
+
+    # Clear any leftover local branch with the same name so repo start --rev
+    # does not silently check out a stale base from an earlier run.
+    existing = subprocess.run(
+        ["git", "-C", str(destination_dir), "branch", "--list", branch_name],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    if existing.stdout.strip():
+        run(
+            ["repo", "abandon", branch_name, "."],
+            dry_run=dry_run,
+            cwd=destination_dir,
+            check=True,
+        )
+
+    run(
+        ["repo", "start", branch_name, "--rev", remote_ref],
+        dry_run=dry_run,
+        cwd=destination_dir,
+        check=True,
+    )
+    # Override manifest tracking so repo upload diffs against dest_branch even
+    # when the enclosing repo manifest pins common to another branch or remote.
+    for key, value in [
+        (f"branch.{branch_name}.remote", remote),
+        (f"branch.{branch_name}.merge", f"refs/heads/{dest_branch}"),
+    ]:
+        run(
+            ["git", "-C", str(destination_dir), "config", key, value],
+            dry_run=dry_run,
+            check=True,
+        )
+
+
+def reset_dest_dir(destination_dir: Path, dry_run: bool) -> Path:
+    """Resets staged and untracked changes strictly under destination_dir.
+
+    Returns the enclosing git toplevel directory if it can be resolved, else
+    destination_dir.
+    """
+    toplevel_res = subprocess.run(
+        ["git", "-C", str(destination_dir), "rev-parse", "--show-toplevel"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    repo_root = (
+        Path(toplevel_res.stdout.strip()).resolve()
+        if toplevel_res.returncode == 0 and toplevel_res.stdout.strip()
+        else destination_dir
+    )
+    target_spec = "." if destination_dir == repo_root else str(destination_dir)
+
+    run(
+        ["git", "-C", str(repo_root), "reset", "HEAD", "--", target_spec],
+        dry_run=dry_run,
+    )
+    tracked = subprocess.run(
+        ["git", "-C", str(repo_root), "ls-files", "--", target_spec],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if tracked.stdout.strip():
+        run(
+            ["git", "-C", str(repo_root), "checkout", "--", target_spec],
+            dry_run=dry_run,
+        )
+    run(
+        ["git", "-C", str(repo_root), "clean", "-fd", "--", target_spec],
+        dry_run=dry_run,
+    )
+    return repo_root
 
 
 def git_commit(bid, destination_dir, args):
@@ -76,7 +209,8 @@ def git_commit(bid, destination_dir, args):
         destination_dir: The git directory where we are going to commit
         args: An argparse.Namespace object containing additional arguments:
             - dest: The destination directory for the update.
-            - branch: The Git branch to commit to.
+            - dest_branch: The Gerrit destination branch for the upload.
+            - branch: The go/ab branch to fetch builds from.
             - prefix: The prefix for the commit message.
             - targets: The target files for the update.
             - reviewers: The reviewers for the commit.
@@ -108,6 +242,7 @@ You can recreate the commit by running:
             {sys.argv[0]} \\
             --bid {bid} \\
             --dest {args.dest} \\
+            --dest-branch {args.dest_branch} \\
             --branch {args.branch} \\
             --prefix {args.prefix} \\
             --targets {args.targets} \\
@@ -120,6 +255,7 @@ You can recreate the commit by running:
     run(
         ["git", "-C", str(destination_dir), "commit", "-m", commit_msg],
         dry_run=args.dry_run,
+        check=True,
     )
 
 
@@ -235,7 +371,7 @@ def find_repo_root(start_directory=Path(__file__).resolve()) -> Path:
 
         # Check if we've reached the root directory
         if current_directory == parent_directory:
-            return str(current_directory)
+            return current_directory
 
         current_directory = parent_directory
 
@@ -285,12 +421,14 @@ def fetch_and_commit(args, bid, build_type, destination_dir):
                 "--label",
                 "Presubmit-Ready+1",
                 f"--br=netsim-{bid}",
+                f"--destination={args.dest_branch}",
                 f"--re={args.reviewers}",
                 f"--cc={args.cc}",
                 str(destination_dir),
             ],
             dry_run=args.dry_run,
             cwd=destination_dir,
+            check=True,
         )
 
 
@@ -322,6 +460,12 @@ def main():
         / "common"
         / "netsim",
         help="Destination directory for the netsim prebuilt, usually this is in internal Android",
+    )
+    parser.add_argument(
+        "--dest-branch",
+        default="studio-main",
+        type=str,
+        help="Gerrit destination branch for the prebuilt upload",
     )
     parser.add_argument(
         "--token",
@@ -406,7 +550,7 @@ def main():
     configure_logging(lvl)
 
     # Make sure we have a destination that works
-    destination_dir = Path(args.dest)
+    destination_dir = Path(args.dest).resolve()
     if destination_dir.exists() and not destination_dir.is_dir():
         logging.fatal("Destination %s exists and is not a directory", destination_dir)
         sys.exit(1)
@@ -414,28 +558,43 @@ def main():
     logging.info("Preparing %s", destination_dir)
     destination_dir.mkdir(parents=True, exist_ok=True)
     bid = None
+    branch_prepared = False
+    succeeded = False
     try:
         bid, build_type = get_bid(args)
-        run(
-            ["repo", "start", f"netsim-{bid}"],
-            dry_run=args.dry_run,
-            cwd=destination_dir,
+        prepare_dest_branch(
+            destination_dir,
+            f"netsim-{bid}",
+            args.dest_branch,
+            args.dry_run,
         )
+        branch_prepared = True
         fetch_and_commit(args, bid, build_type, destination_dir)
+        succeeded = True
     except oauth2client.client.AccessTokenCredentialsError as err:
         logging.fatal(
             "Token failure. You might have to clear your cache with ~/go/bin/oauth2l reset. (%s)",
             err,
         )
-    except ValueError as err:
+        sys.exit(1)
+    except (subprocess.CalledProcessError, ValueError) as err:
         logging.fatal("%s", err)
+        sys.exit(1)
     finally:
+        # Reset staged/untracked prebuilt changes inside destination_dir left by
+        # a failed run so repo abandon can switch cleanly back to the manifest
+        # revision without touching edits in sibling directories.
+        abandon_cwd = destination_dir
+        if branch_prepared and not succeeded and not args.dry_run:
+            repo_root = reset_dest_dir(destination_dir, args.dry_run)
+            if not destination_dir.exists():
+                abandon_cwd = repo_root
         # Clean up repo branch if any
         if bid:
             run(
-                ["repo", "abandon", f"netsim-{bid}"],
+                ["repo", "abandon", f"netsim-{bid}", "."],
                 dry_run=args.dry_run,
-                cwd=destination_dir,
+                cwd=abandon_cwd,
             )
 
 
