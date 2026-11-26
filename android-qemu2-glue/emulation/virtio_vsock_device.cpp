@@ -177,6 +177,11 @@ struct VSockStream {
                 buf8 += n;
                 to_send -= n;
             }
+        } else if (mPendingHostClose) {
+            // Host side already closed while buffered host-to-guest bytes are
+            // still draining. Drop late guest-to-host bytes without aborting
+            // the stream so buffered host-to-guest bytes finish draining before
+            // VIRTIO_VSOCK_OP_SHUTDOWN is sent.
         } else {
             ::crashhandler_die("%s:%s:%d: No data sink", "VSockStream",
                                __func__, __LINE__);
@@ -201,6 +206,8 @@ struct VSockStream {
         mHostToGuestBuf.consume(size);
         mHostSentCnt += size;
     }
+
+    bool hostToGuestBufEmpty() const { return mHostToGuestBuf.isEmpty(); }
 
     void guestConnected() {
         mIsConnected = true;
@@ -231,16 +238,18 @@ struct VSockStream {
             android_pipe_guest_save(mPipe, asCStream(stream));
         } else if (mHostCallbacks) {
             stream->putByte(2);  // see `load` below
-        } else if (mNewTransport) {
+        } else if (mNewTransport || mPendingHostClose) {
             stream->putByte(3);
-            mNewTransport->save();
+            if (mNewTransport) {
+                mNewTransport->save();
+            }
         } else {
             ::crashhandler_die("%s:%s:%d unexpected stream state",
                                "VSockStream", __func__, __LINE__);
         }
     }
 
-    enum class LoadResult { Ok, Closed, Error };
+    enum class LoadResult { Ok, Closed, ClosedNewTransport, Error };
 
     LoadResult load(android::base::Stream* stream) {
         mGuestCid = stream->getBe64();
@@ -279,7 +288,7 @@ struct VSockStream {
             case 3:
                 mNewTransport = vsock_load_transport(stream);
                 if (!mNewTransport) {
-                    return LoadResult::Closed;
+                    return LoadResult::ClosedNewTransport;
                 }
                 break;
 
@@ -319,6 +328,7 @@ struct VSockStream {
     uint32_t mSendOpMask = 0;     // bitmask of OPs to send
     SocketBuffer mHostToGuestBuf;
     bool mIsConnected = false;
+    bool mPendingHostClose = false;
 
     static const AndroidPipeHwFuncs vtblMain;
     static const AndroidPipeHwFuncs vtblNoWake;
@@ -417,8 +427,13 @@ struct VirtIOVSockDev {
         auto stream = findStreamLocked(key);
         if (stream) {
             stream->mHostCallbacks = nullptr;  // to prevent recursion in dctor
-            stream->sendOp(VIRTIO_VSOCK_OP_SHUTDOWN);
-            closeStreamLocked(std::move(stream));
+            stream->mNewTransport.reset();
+            if (!stream->mIsConnected || stream->hostToGuestBufEmpty()) {
+                stream->sendOp(VIRTIO_VSOCK_OP_SHUTDOWN);
+                closeStreamLocked(std::move(stream));
+            } else {
+                stream->mPendingHostClose = true;
+            }
             vqWriteHostToGuestExternalLocked();
             return true;
         } else {
@@ -430,7 +445,7 @@ struct VirtIOVSockDev {
         android::RecursiveScopedVmLock lock;
 
         const auto stream = findStreamLocked(key);
-        if (stream) {
+        if (stream && !stream->mPendingHostClose) {
             const size_t bufferSize = stream->hostToGuestBufAppend(data, dataSize);
             vqWriteHostToGuestExternalLocked();
             return bufferSize;
@@ -493,6 +508,14 @@ struct VirtIOVSockDev {
                     }
                     break;
 
+                case VSockStream::LoadResult::ClosedNewTransport:
+                    // IVsockNewTransport (port 5002, e.g. unix socket pipes) is
+                    // not used by legacy AndroidPipe services affected by
+                    // b/232284244 (such as clipboard on port 5000), so always
+                    // notify the guest with RST on snapshot load.
+                    vstream->sendOp(VIRTIO_VSOCK_OP_RST);
+                    break;
+
                 default:
                     return false;
             }
@@ -519,6 +542,11 @@ struct VirtIOVSockDev {
     void setStatus(const uint8_t status) {
         if ((status & VIRTIO_CONFIG_S_DRIVER_OK) == 0) {
             resetDevice();
+        } else {
+            android::RecursiveScopedVmLock lock;
+            if (hasPendingHostToGuestLocked()) {
+                vqWriteHostToGuestExternalLocked();
+            }
         }
     }
 
@@ -610,9 +638,23 @@ private:
         return false;
     }
 
+    bool hasPendingHostToGuestLocked() const {
+        if (!mHostToGuestOrphanFrames.empty()) {
+            return true;
+        }
+        for (const auto& kv : mStreams) {
+            const auto* stream = kv.second.get();
+            if (stream->mSendOpMask ||
+                (stream->mIsConnected && !stream->hostToGuestBufEmpty())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     bool vqWriteHostToGuestStreamRWFramesLocked(VirtQueue* vq) {
-        for (auto& kv : mStreams) {
-            auto stream = &*kv.second;
+        for (auto it = mStreams.begin(); it != mStreams.end(); ) {
+            auto stream = it->second.get();
 
             if (stream->mIsConnected) {
                 while (true) {
@@ -650,6 +692,13 @@ private:
 
                     vqConsumeVirtQueueElement(vq, e, sizeof(hdr) + hdr.len);
                 }
+            }
+
+            if (stream->mPendingHostClose && stream->hostToGuestBufEmpty()) {
+                stream->sendOp(VIRTIO_VSOCK_OP_SHUTDOWN);
+                it = mStreams.erase(it);
+            } else {
+                ++it;
             }
         }
 
@@ -979,7 +1028,7 @@ void VSockStream::signalWake(const bool write) {
                 break;
             }
         }
-    } else if (mHostCallbacks) {
+    } else if (mHostCallbacks || mNewTransport || mPendingHostClose) {
         // nothing
     } else {
         ::crashhandler_die("%s:%d: No data source", __func__, __LINE__);
