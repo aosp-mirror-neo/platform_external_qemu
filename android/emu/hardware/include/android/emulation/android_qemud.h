@@ -39,6 +39,12 @@ typedef struct QemudMultiplexer QemudMultiplexer;
 
 extern QemudMultiplexer* const qemud_multiplexer;
 
+/* A function that will be called when the client transport (serial channel or
+ * pipe, including snapshot state restoration) is fully initialized and ready to
+ * send messages to the guest.
+ */
+typedef void (*QemudClientReady)(void* opaque);
+
 /* A function that will be called when the client running in the emulated
  * system has closed its connection to qemud.
  */
@@ -111,6 +117,13 @@ extern void qemud_client_send(QemudClient* client,
  * message exchanged through the serial port.
  */
 extern void qemud_client_set_framing(QemudClient* client, int framing);
+
+/* Register an optional callback invoked once the client transport is fully
+ * bound (or restored from a snapshot) and ready for outbound qemud_client_send
+ * calls.
+ */
+extern void qemud_client_set_ready_callback(QemudClient* client,
+                                            QemudClientReady clie_ready);
 
 /* Force-close the connection to a given qemud client.
  */

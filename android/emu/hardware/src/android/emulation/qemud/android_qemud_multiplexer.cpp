@@ -11,6 +11,8 @@
 
 #include "android/emulation/qemud/android_qemud_multiplexer.h"
 
+#include <vector>
+
 #include "android/emulation/qemud/android_qemud_common.h"
 #include "android/utils/bufprint.h"
 
@@ -47,7 +49,8 @@ void qemud_multiplexer_serial_recv(void* opaque,
 
 static int qemud_multiplexer_connect_locked(QemudMultiplexer* m,
                                             const char* service_name,
-                                            int channel_id) {
+                                            int channel_id,
+                                            QemudClient** out_client) {
     /* find the corresponding registered service by name */
     QemudService* sv = qemud_service_find(m->services, service_name);
     if (sv == NULL) {
@@ -63,8 +66,12 @@ static int qemud_multiplexer_connect_locked(QemudMultiplexer* m,
     }
 
     /* connect a new client to the service on the given channel */
-    if (qemud_service_connect_client(sv, channel_id, NULL) == NULL) {
+    QemudClient* c = qemud_service_connect_client(sv, channel_id, NULL);
+    if (c == NULL) {
         return -1;
+    }
+    if (out_client != NULL) {
+        *out_client = c;
     }
 
     return 0;
@@ -78,8 +85,16 @@ static int qemud_multiplexer_connect_locked(QemudMultiplexer* m,
 int qemud_multiplexer_connect(QemudMultiplexer* m,
                               const char* service_name,
                               int channel_id) {
-    const android::base::AutoLock lock(m->lock);
-    return qemud_multiplexer_connect_locked(m, service_name, channel_id);
+    QemudClient* c = NULL;
+    int ret;
+    {
+        const android::base::AutoLock lock(m->lock);
+        ret = qemud_multiplexer_connect_locked(m, service_name, channel_id, &c);
+    }
+    if (ret == 0) {
+        qemud_client_notify_ready(c);
+    }
+    return ret;
 }
 
 /* disconnect a given client from its channel id */
@@ -136,12 +151,11 @@ void qemud_multiplexer_disconnect_noncontrol(QemudMultiplexer* m) {
  * note that the message is zero-terminated for convenience
  * (i.e. msg[msglen] is a valid memory read that returns '\0')
  */
-void qemud_multiplexer_control_recv(void* opaque,
-                                    uint8_t* msg,
-                                    int msglen,
-                                    QemudClient* client) {
-    QemudMultiplexer* mult = (QemudMultiplexer*) opaque;
-    const android::base::AutoLock lock(mult->lock);
+static void qemud_multiplexer_control_recv_locked(
+        QemudMultiplexer* mult,
+        uint8_t* msg,
+        int msglen,
+        QemudClient** out_ready_client) {
     uint8_t* msgend = msg + msglen;
     char tmp[64], * p = tmp, * end = p + sizeof(tmp);
 
@@ -166,7 +180,9 @@ void qemud_multiplexer_control_recv(void* opaque,
             return;
         }
 
-        ret = qemud_multiplexer_connect_locked(mult, service_name, channel);
+        QemudClient* connected_client = NULL;
+        ret = qemud_multiplexer_connect_locked(mult, service_name, channel,
+                                               &connected_client);
         /* the answer can be one of:
          *    ok:connect:<id>
          *    ko:connect:<id>:<reason-for-failure>
@@ -181,6 +197,7 @@ void qemud_multiplexer_control_recv(void* opaque,
         }
         else {
             p = bufprint(tmp, end, "ok:connect:%02x", channel);
+            *out_ready_client = connected_client;
         }
         qemud_serial_send(mult->serial, 0, 0, (uint8_t*) tmp, p - tmp);
         return;
@@ -249,7 +266,11 @@ void qemud_multiplexer_control_recv(void* opaque,
             service_name = const_cast<char*>("hw-control");
         }
 
-        qemud_multiplexer_connect_locked(mult, service_name, channel);
+        QemudClient* legacy_client = NULL;
+        if (qemud_multiplexer_connect_locked(mult, service_name, channel,
+                                             &legacy_client) == 0) {
+            *out_ready_client = legacy_client;
+        }
         return;
     }
 
@@ -262,6 +283,21 @@ void qemud_multiplexer_control_recv(void* opaque,
     /* anything else is a problem */
     p = bufprint(tmp, end, "ko:unknown command");
     qemud_serial_send(mult->serial, 0, 0, (uint8_t*) tmp, p - tmp);
+}
+
+void qemud_multiplexer_control_recv(void* opaque,
+                                    uint8_t* msg,
+                                    int msglen,
+                                    QemudClient* /*client*/) {
+    QemudMultiplexer* mult = (QemudMultiplexer*) opaque;
+    QemudClient* ready_client = NULL;
+    {
+        const android::base::AutoLock lock(mult->lock);
+        qemud_multiplexer_control_recv_locked(mult, msg, msglen, &ready_client);
+    }
+    if (ready_client != NULL) {
+        qemud_client_notify_ready(ready_client);
+    }
 }
 
 /* initialize the global QemudMultiplexer.
@@ -319,20 +355,31 @@ static void qemud_service_save_count(Stream* f, QemudService* s) {
  * everything is multiplexed over one link, only the multiplexer notices the
  * changes, there is no communication with the guest.
  */
-static int qemud_load_clients(Stream* f, QemudMultiplexer* m, int version) {
-
-    /* Remove all clients, except on the control channel.*/
-    qemud_multiplexer_disconnect_noncontrol(m);
-
+static int qemud_load_clients(Stream* f,
+                              QemudMultiplexer* m,
+                              int version,
+                              std::vector<QemudClient*>* out_ready_clients) {
     /* Load clients from snapshot */
     int client_count = stream_get_be32(f);
     int i, ret;
     for (i = 0; i < client_count; i++) {
         if ((ret = qemud_serial_client_load(f, m->services, version))) {
+            qemud_multiplexer_disconnect_noncontrol(m);
             return ret;
         }
     }
 
+    if (out_ready_clients != NULL) {
+        /* Collect only live non-control serial clients still linked in
+         * m->clients, skipping any earlier client freed if a service's
+         * serv_connect enforces single-client replacement. */
+        for (QemudClient* c = m->clients; c != NULL; c = c->next) {
+            if (!qemud_is_pipe_client(c) &&
+                c->ProtocolSelector.Serial.channel > 0) {
+                out_ready_clients->push_back(c);
+            }
+        }
+    }
     return 0;
 }
 
@@ -353,14 +400,24 @@ static int qemud_load_services(Stream* f, QemudService* current_services) {
 int qemud_multiplexer_load(QemudMultiplexer* m,
                            Stream* stream,
                            int version) {
-    const android::base::AutoLock lock(m->lock);
+    std::vector<QemudClient*> ready_clients;
     int ret = 0;
-
-    ret = qemud_serial_load(stream, m->serial);
-    if (!ret) {
-        ret = qemud_load_services(stream, m->services);
+    {
+        const android::base::AutoLock lock(m->lock);
+        ret = qemud_serial_load(stream, m->serial);
         if (!ret) {
-            ret = qemud_load_clients(stream, m, version);
+            /* Remove active non-control serial clients before
+             * qemud_load_services resets per-service num_clients counters. */
+            qemud_multiplexer_disconnect_noncontrol(m);
+            ret = qemud_load_services(stream, m->services);
+            if (!ret) {
+                ret = qemud_load_clients(stream, m, version, &ready_clients);
+            }
+        }
+    }
+    if (!ret) {
+        for (QemudClient* c : ready_clients) {
+            qemud_client_notify_ready(c);
         }
     }
     return ret;
