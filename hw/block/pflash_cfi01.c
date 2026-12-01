@@ -887,6 +887,11 @@ static void pflash_cfi01_system_reset(DeviceState *dev)
     pfl->status = 0x80;
 
     pfl->blk_offset = -1;
+
+    if (pfl->vmstate) {
+        qemu_del_vm_change_state_handler(pfl->vmstate);
+        pfl->vmstate = NULL;
+    }
 }
 
 static const Property pflash_cfi01_properties[] = {
@@ -1019,8 +1024,10 @@ static void postload_update_cb(void *opaque, bool running, RunState state)
     PFlashCFI01 *pfl = opaque;
 
     /* This is called after bdrv_activate_all.  */
-    qemu_del_vm_change_state_handler(pfl->vmstate);
-    pfl->vmstate = NULL;
+    if (pfl->vmstate) {
+        qemu_del_vm_change_state_handler(pfl->vmstate);
+        pfl->vmstate = NULL;
+    }
 
     trace_pflash_postload_cb(pfl->name);
     pflash_update(pfl, 0, pfl->sector_len * pfl->nb_blocs);
@@ -1030,7 +1037,7 @@ static int pflash_post_load(void *opaque, int version_id)
 {
     PFlashCFI01 *pfl = opaque;
 
-    if (!pfl->ro) {
+    if (!pfl->ro && !pfl->vmstate) {
         pfl->vmstate = qemu_add_vm_change_state_handler(postload_update_cb,
                                                         pfl);
     }
