@@ -1676,7 +1676,10 @@ static void virtio_pci_common_write(void *opaque, hwaddr addr,
         virtio_pci_set_vector(vdev, proxy, VIRTIO_CONFIG_IRQ_IDX,
                               vdev->config_vector, val);
         break;
-    case VIRTIO_PCI_COMMON_STATUS:
+    case VIRTIO_PCI_COMMON_STATUS: {
+        bool preserve_reset = proxy->wakeup_preserve_pending;
+        proxy->wakeup_preserve_pending = false;
+
         if (!(val & VIRTIO_CONFIG_S_DRIVER_OK)) {
             virtio_pci_stop_ioeventfd(proxy);
         }
@@ -1687,11 +1690,12 @@ static void virtio_pci_common_write(void *opaque, hwaddr addr,
             virtio_pci_start_ioeventfd(proxy);
         }
 
-        if (vdev->status == 0) {
+        if (vdev->status == 0 && !preserve_reset) {
             virtio_pci_reset(DEVICE(proxy));
         }
 
         break;
+    }
     case VIRTIO_PCI_COMMON_Q_SELECT:
         if (val < VIRTIO_QUEUE_MAX) {
             vdev->queue_sel = val;
@@ -2371,6 +2375,7 @@ static void virtio_pci_reset(DeviceState *qdev)
     VirtioBusState *bus = VIRTIO_BUS(&proxy->bus);
     int i;
 
+    proxy->wakeup_preserve_pending = false;
     virtio_bus_reset(bus);
     msix_unuse_all_vectors(&proxy->pci_dev);
 
@@ -2408,8 +2413,28 @@ static void virtio_pci_bus_reset_hold(Object *obj, ResetType type)
 {
     PCIDevice *dev = PCI_DEVICE(obj);
     DeviceState *qdev = DEVICE(obj);
+    VirtIOPCIProxy *proxy = VIRTIO_PCI(obj);
+    VirtIODevice *vdev = virtio_bus_get_device(&proxy->bus);
 
     if (virtio_pci_no_soft_reset(dev)) {
+        return;
+    }
+
+    /*
+     * On ACPI S3 wakeup, devices that opt into preserve_on_wakeup (such as
+     * virtio-gpu) keep their virtqueues, resources, contexts, and BAR hostmem
+     * mappings intact when the guest driver completed feature negotiation and
+     * did not reset or fail the device before suspend. Note that
+     * pci_disable_device() clears PCI_COMMAND_MASTER during suspend, which
+     * causes virtio_write_config() to clear VIRTIO_CONFIG_S_DRIVER_OK while
+     * leaving VIRTIO_CONFIG_S_FEATURES_OK set. Check virtio_pci_no_soft_reset()
+     * first so PCIe devices with No_Soft_Reset (where Linux skips
+     * virtio_device_restore()) do not leave wakeup_preserve_pending latched.
+     */
+    if (type == RESET_TYPE_WAKEUP && proxy->preserve_on_wakeup && vdev &&
+        !vdev->broken && (vdev->status & VIRTIO_CONFIG_S_FEATURES_OK) &&
+        !(vdev->status & (VIRTIO_CONFIG_S_FAILED | VIRTIO_CONFIG_S_NEEDS_RESET))) {
+        proxy->wakeup_preserve_pending = true;
         return;
     }
 

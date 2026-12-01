@@ -150,6 +150,8 @@ struct VirtIOPCIProxy {
 
     VirtIOIRQFD *vector_irqfd;
     int nvqs_with_notifiers;
+    bool preserve_on_wakeup;
+    bool wakeup_preserve_pending;
     VirtioBusState bus;
 };
 

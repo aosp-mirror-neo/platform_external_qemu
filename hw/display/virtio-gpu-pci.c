@@ -46,6 +46,13 @@ static void virtio_gpu_pci_base_realize(VirtIOPCIProxy *vpci_dev, Error **errp)
                                VIRTIO_GPU_SHM_ID_HOST_VISIBLE);
     }
 
+    /*
+     * Preserve virtio-gpu device state (virtqueues, resources, contexts, and
+     * hostmem BAR slot mappings) across ACPI S3 wakeup when the guest driver
+     * did not reset the device before suspend.
+     */
+    vpci_dev->preserve_on_wakeup = true;
+
     virtio_pci_force_virtio_1(vpci_dev);
     if (!qdev_realize(vdev, BUS(&vpci_dev->bus), errp)) {
         return;
