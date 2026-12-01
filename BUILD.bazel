@@ -647,6 +647,11 @@ qemu_qtest(
 )
 
 qemu_qtest(
+    name = "virtio-gpu-wakeup-test",
+    srcs = ["tests/qtest/virtio-gpu-wakeup-test.c"],
+)
+
+qemu_qtest(
     name = "device-plug-test",
     srcs = ["tests/qtest/device-plug-test.c"],
 )
@@ -712,6 +717,7 @@ test_suite(
         ":rtc-test",
         ":test-netfilter",
         ":virtio-balloon-test",
+        ":virtio-gpu-wakeup-test",
     ],
 )
 
