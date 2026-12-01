@@ -652,6 +652,12 @@ qemu_qtest(
 )
 
 qemu_qtest(
+    name = "virtio-gpu-wakeup-test-aarch64",
+    srcs = ["tests/qtest/virtio-gpu-wakeup-test.c"],
+    arch = "aarch64",
+)
+
+qemu_qtest(
     name = "device-plug-test",
     srcs = ["tests/qtest/device-plug-test.c"],
 )
@@ -730,6 +736,7 @@ test_suite(
         ":numa-test-aarch64",
         ":qmp-test-aarch64",
         ":qos-test-aarch64",
+        ":virtio-gpu-wakeup-test-aarch64",
     ],
 )
 

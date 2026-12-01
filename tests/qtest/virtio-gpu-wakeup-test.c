@@ -6,6 +6,7 @@
 
 #include "qemu/osdep.h"
 #include "libqtest.h"
+#include "libqos/generic-pcihost.h"
 #include "libqos/pci-pc.h"
 #include "libqos/virtio-pci.h"
 #include "standard-headers/linux/pci_regs.h"
@@ -47,6 +48,26 @@ static void common_writel(QVirtioPCIDevice *vdev, uint32_t field_off,
 {
     qpci_io_writel(vdev->pdev, vdev->bar,
                    vdev->common_cfg_offset + field_off, val);
+}
+
+static void enable_vq0_queue_only(QVirtioPCIDevice *vdev)
+{
+    common_writew(vdev, offsetof(struct virtio_pci_common_cfg, queue_select),
+                  0);
+    common_writel(vdev, offsetof(struct virtio_pci_common_cfg, queue_desc_lo),
+                  0x10000);
+    common_writel(vdev, offsetof(struct virtio_pci_common_cfg, queue_desc_hi),
+                  0);
+    common_writel(vdev, offsetof(struct virtio_pci_common_cfg, queue_avail_lo),
+                  0x11000);
+    common_writel(vdev, offsetof(struct virtio_pci_common_cfg, queue_avail_hi),
+                  0);
+    common_writel(vdev, offsetof(struct virtio_pci_common_cfg, queue_used_lo),
+                  0x12000);
+    common_writel(vdev, offsetof(struct virtio_pci_common_cfg, queue_used_hi),
+                  0);
+    common_writew(vdev, offsetof(struct virtio_pci_common_cfg, queue_enable),
+                  1);
 }
 
 static void enable_vq0(QVirtioPCIDevice *vdev)
@@ -92,22 +113,7 @@ static void enable_vq0(QVirtioPCIDevice *vdev)
                       offsetof(struct virtio_pci_common_cfg, device_status)) &
                   VIRTIO_CONFIG_S_FEATURES_OK);
 
-    common_writew(vdev, offsetof(struct virtio_pci_common_cfg, queue_select),
-                  0);
-    common_writel(vdev, offsetof(struct virtio_pci_common_cfg, queue_desc_lo),
-                  0x10000);
-    common_writel(vdev, offsetof(struct virtio_pci_common_cfg, queue_desc_hi),
-                  0);
-    common_writel(vdev, offsetof(struct virtio_pci_common_cfg, queue_avail_lo),
-                  0x11000);
-    common_writel(vdev, offsetof(struct virtio_pci_common_cfg, queue_avail_hi),
-                  0);
-    common_writel(vdev, offsetof(struct virtio_pci_common_cfg, queue_used_lo),
-                  0x12000);
-    common_writel(vdev, offsetof(struct virtio_pci_common_cfg, queue_used_hi),
-                  0);
-    common_writew(vdev, offsetof(struct virtio_pci_common_cfg, queue_enable),
-                  1);
+    enable_vq0_queue_only(vdev);
 
     common_writeb(vdev, offsetof(struct virtio_pci_common_cfg, device_status),
                   VIRTIO_CONFIG_S_ACKNOWLEDGE | VIRTIO_CONFIG_S_DRIVER |
@@ -355,14 +361,179 @@ static void test_non_opt_in_virtio_pci_resets_on_wakeup(void)
     qtest_quit(s);
 }
 
+static void test_virtio_gpu_s2idle_preserves_state(void)
+{
+    static const uint8_t non_arming_statuses[] = {
+        VIRTIO_CONFIG_S_ACKNOWLEDGE | VIRTIO_CONFIG_S_DRIVER |
+            VIRTIO_CONFIG_S_FEATURES_OK,
+        VIRTIO_CONFIG_S_ACKNOWLEDGE | VIRTIO_CONFIG_S_DRIVER |
+            VIRTIO_CONFIG_S_DRIVER_OK,
+        VIRTIO_CONFIG_S_ACKNOWLEDGE | VIRTIO_CONFIG_S_DRIVER |
+            VIRTIO_CONFIG_S_FEATURES_OK | VIRTIO_CONFIG_S_DRIVER_OK |
+            VIRTIO_CONFIG_S_FAILED,
+        VIRTIO_CONFIG_S_ACKNOWLEDGE | VIRTIO_CONFIG_S_DRIVER |
+            VIRTIO_CONFIG_S_FEATURES_OK | VIRTIO_CONFIG_S_DRIVER_OK |
+            VIRTIO_CONFIG_S_NEEDS_RESET,
+    };
+    bool is_aarch64 = g_str_equal(qtest_get_arch(), "aarch64");
+    QTestState *s = qtest_init(
+        is_aarch64
+            ? "-machine virt -cpu cortex-a57 -device virtio-gpu-pci,addr=04.0"
+              " -nodefaults"
+            : "-machine pc -device virtio-gpu-pci,addr=04.0 -nodefaults");
+    QGenericPCIBus gbus;
+    QPCIBus *bus = NULL;
+    QPCIAddress addr = { .devfn = QPCI_DEVFN(4, 0) };
+    QVirtioPCIDevice *vdev;
+    uint16_t cmd;
+    size_t i;
+
+    if (is_aarch64) {
+        qpci_init_generic(&gbus, s, NULL, false);
+        bus = &gbus.bus;
+    } else {
+        bus = qpci_new_pc(s, NULL);
+    }
+
+    vdev = virtio_pci_new(bus, &addr);
+    g_assert_nonnull(vdev);
+    qvirtio_pci_device_enable(vdev);
+    cmd = qpci_config_readw(vdev->pdev, PCI_COMMAND);
+
+    /*
+     * Simulate Linux s2idle suspend/resume (no QEMU RESET_TYPE_WAKEUP):
+     * virtio_pci_freeze() -> pci_disable_device() clears PCI_COMMAND_MASTER,
+     * then virtio_pci_restore() -> pci_set_master() + virtio_device_restore()
+     * writes status=0 and DRIVER_OK without re-enabling virtqueues.
+     */
+    enable_vq0(vdev);
+    g_assert_cmpuint(read_vq0_enabled(vdev), ==, 1);
+
+    qpci_config_writew(vdev->pdev, PCI_COMMAND, cmd & ~PCI_COMMAND_MASTER);
+    qpci_config_writew(vdev->pdev, PCI_COMMAND, cmd);
+
+    common_writeb(vdev, offsetof(struct virtio_pci_common_cfg, device_status),
+                  0);
+    g_assert_cmpuint(read_vq0_enabled(vdev), ==, 1);
+
+    common_writeb(vdev, offsetof(struct virtio_pci_common_cfg, device_status),
+                  VIRTIO_CONFIG_S_ACKNOWLEDGE | VIRTIO_CONFIG_S_DRIVER |
+                      VIRTIO_CONFIG_S_FEATURES_OK | VIRTIO_CONFIG_S_DRIVER_OK);
+    g_assert_cmpuint(read_vq0_enabled(vdev), ==, 1);
+
+    /* One-shot: a subsequent guest status=0 write must perform a full reset. */
+    common_writeb(vdev, offsetof(struct virtio_pci_common_cfg, device_status),
+                  0);
+    g_assert_cmpuint(read_vq0_enabled(vdev), ==, 0);
+
+    /*
+     * If the driver explicitly resets the device before pci_disable_device()
+     * (e.g. rmmod or a future kernel with virtgpu_freeze()), clearing
+     * PCI_COMMAND_MASTER must NOT arm wakeup_preserve_pending. Re-enable vq0
+     * via queue_enable without touching device_status so any accidental latch
+     * is exposed by the status=0 write below.
+     */
+    enable_vq0(vdev);
+    common_writeb(vdev, offsetof(struct virtio_pci_common_cfg, device_status),
+                  0);
+    g_assert_cmpuint(read_vq0_enabled(vdev), ==, 0);
+    qpci_config_writew(vdev->pdev, PCI_COMMAND, cmd & ~PCI_COMMAND_MASTER);
+    qpci_config_writew(vdev->pdev, PCI_COMMAND, cmd);
+    enable_vq0_queue_only(vdev);
+    g_assert_cmpuint(read_vq0_enabled(vdev), ==, 1);
+    common_writeb(vdev, offsetof(struct virtio_pci_common_cfg, device_status),
+                  0);
+    g_assert_cmpuint(read_vq0_enabled(vdev), ==, 0);
+
+    /*
+     * Verify each s2idle status guard in virtio_write_config(): clearing
+     * PCI_COMMAND_MASTER must NOT arm wakeup_preserve_pending when DRIVER_OK
+     * is clear, FEATURES_OK is clear, FAILED is set, or NEEDS_RESET is set.
+     */
+    for (i = 0; i < G_N_ELEMENTS(non_arming_statuses); i++) {
+        enable_vq0(vdev);
+        common_writeb(vdev,
+                      offsetof(struct virtio_pci_common_cfg, device_status),
+                      non_arming_statuses[i]);
+        qpci_config_writew(vdev->pdev, PCI_COMMAND, cmd & ~PCI_COMMAND_MASTER);
+        qpci_config_writew(vdev->pdev, PCI_COMMAND, cmd);
+        g_assert_cmpuint(read_vq0_enabled(vdev), ==, 1);
+        common_writeb(vdev,
+                      offsetof(struct virtio_pci_common_cfg, device_status), 0);
+        g_assert_cmpuint(read_vq0_enabled(vdev), ==, 0);
+    }
+
+    qvirtio_pci_device_disable(vdev);
+    g_free(vdev->pdev);
+    g_free(vdev);
+    if (!is_aarch64) {
+        qpci_free_pc(bus);
+    }
+    qtest_quit(s);
+}
+
+static void test_non_opt_in_virtio_pci_resets_on_s2idle(void)
+{
+    bool is_aarch64 = g_str_equal(qtest_get_arch(), "aarch64");
+    QTestState *s = qtest_init(
+        is_aarch64
+            ? "-machine virt -cpu cortex-a57 -device virtio-rng-pci,addr=04.0,"
+              "disable-legacy=on,disable-modern=off -nodefaults"
+            : "-machine pc -device virtio-rng-pci,addr=04.0,"
+              "disable-legacy=on,disable-modern=off -nodefaults");
+    QGenericPCIBus gbus;
+    QPCIBus *bus = NULL;
+    QPCIAddress addr = { .devfn = QPCI_DEVFN(4, 0) };
+    QVirtioPCIDevice *vdev;
+    uint16_t cmd;
+
+    if (is_aarch64) {
+        qpci_init_generic(&gbus, s, NULL, false);
+        bus = &gbus.bus;
+    } else {
+        bus = qpci_new_pc(s, NULL);
+    }
+
+    vdev = virtio_pci_new(bus, &addr);
+    g_assert_nonnull(vdev);
+    qvirtio_pci_device_enable(vdev);
+    cmd = qpci_config_readw(vdev->pdev, PCI_COMMAND);
+
+    enable_vq0(vdev);
+    g_assert_cmpuint(read_vq0_enabled(vdev), ==, 1);
+
+    /* Non-opt-in devices must still reset on status=0 after s2idle toggle. */
+    qpci_config_writew(vdev->pdev, PCI_COMMAND, cmd & ~PCI_COMMAND_MASTER);
+    qpci_config_writew(vdev->pdev, PCI_COMMAND, cmd);
+    common_writeb(vdev, offsetof(struct virtio_pci_common_cfg, device_status),
+                  0);
+    g_assert_cmpuint(read_vq0_enabled(vdev), ==, 0);
+
+    qvirtio_pci_device_disable(vdev);
+    g_free(vdev->pdev);
+    g_free(vdev);
+    if (!is_aarch64) {
+        qpci_free_pc(bus);
+    }
+    qtest_quit(s);
+}
+
 int main(int argc, char **argv)
 {
+    const char *arch = qtest_get_arch();
+
     g_test_init(&argc, &argv, NULL);
 
-    qtest_add_func("virtio-gpu/s3-wakeup-preserves-state",
-                   test_virtio_gpu_s3_wakeup_preserves_state);
-    qtest_add_func("virtio-pci/s3-wakeup-resets-non-opt-in",
-                   test_non_opt_in_virtio_pci_resets_on_wakeup);
+    if (g_str_equal(arch, "x86_64")) {
+        qtest_add_func("virtio-gpu/s3-wakeup-preserves-state",
+                       test_virtio_gpu_s3_wakeup_preserves_state);
+        qtest_add_func("virtio-pci/s3-wakeup-resets-non-opt-in",
+                       test_non_opt_in_virtio_pci_resets_on_wakeup);
+    }
+    qtest_add_func("virtio-gpu/s2idle-preserves-state",
+                   test_virtio_gpu_s2idle_preserves_state);
+    qtest_add_func("virtio-pci/s2idle-resets-non-opt-in",
+                   test_non_opt_in_virtio_pci_resets_on_s2idle);
 
     return g_test_run();
 }
