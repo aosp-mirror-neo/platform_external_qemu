@@ -9,6 +9,7 @@
 // MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
 // GNU General Public License for more details.
 
+#include "android/emulation/android_pipe_internal.h"
 #include "host-common/AndroidPipe.h"
 #include "host-common/android_pipe_base.h"
 #include "host-common/android_pipe_device.h"
@@ -646,6 +647,10 @@ AndroidPipe* AndroidPipe::loadFromStream(BaseStream* stream,
 
 void android_pipe_reset_services() {
     AndroidPipe::Service::resetAll();
+}
+
+extern "C" bool android_pipe_has_type(const char* pipeName) {
+    return pipeName != nullptr && android::findServiceByName(pipeName) != nullptr;
 }
 
 void* android_pipe_guest_open(void* hwpipe) {

@@ -18,6 +18,7 @@
 #include "android/utils/system.h"
 
 #include <stdbool.h>
+#include <stdint.h>
 
 ANDROID_BEGIN_HEADER
 
@@ -79,6 +80,14 @@ typedef struct QemudPipe {
     QemudService* service;
     /* Client for this pipe. */
     QemudClient* client;
+    /* Token for a scheduled deferred ready/wake callback (0 if none). */
+    uint64_t ready_token;
+    /* Set once the host initiates closing this pipe via qemud_client_close(). */
+    ABool host_closed;
+    /* Set once _qemudPipe_closeFromGuest() has run for this pipe. */
+    ABool guest_closed;
+    /* Active stack frames holding a live reference to this pipe. */
+    int active_callbacks;
 } QemudPipe;
 
 typedef struct QemudSerial QemudSerial;
@@ -90,6 +99,7 @@ struct QemudClient {
     /* Fields that are common for all protocols. */
     char* param;
     void* clie_opaque;
+    QemudClientReady clie_ready;
     QemudClientRecv clie_recv;
     QemudClientClose clie_close;
     QemudClientSave clie_save;
@@ -132,6 +142,17 @@ extern void qemud_client_remove(QemudClient* c);
 
 /* add a QemudClient to global list */
 extern void qemud_client_prepend(QemudClient* c, QemudClient** plist);
+
+/* Notify the client's ready callback once its transport/snapshot state is
+ * completely initialized.
+ */
+extern void qemud_client_notify_ready(QemudClient* c);
+
+/* Returns true if |c| is currently tracked as a live allocated QemudClient. */
+extern bool qemud_client_is_allocated(const QemudClient* c);
+
+/* Cancel any pending deferred ready/wake notification for a pipe client. */
+extern void qemud_pipe_cancel_pending_ready(QemudPipe* pipe);
 
 /* receive a new message from a client, and dispatch it to
  * the real service implementation.

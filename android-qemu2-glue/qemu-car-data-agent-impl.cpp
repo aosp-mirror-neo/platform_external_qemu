@@ -22,6 +22,11 @@ void set_car_data_call_back(car_callback_t callback, void* context) {
 static const QCarDataAgent carDataAgent = {
         .setCarCallback = set_car_data_call_back,
         .sendCarData = send_car_data,
+        .unregisterCarCallback = unregister_car_callback,
+        .registerCarConnectionCallback = register_car_connection_callback,
+        .unregisterCarConnectionCallback = unregister_car_connection_callback,
+        .registerCarSendCallback = register_car_send_callback,
+        .unregisterCarSendCallback = unregister_car_send_callback,
 };
 
 extern "C" const QCarDataAgent* const gQCarDataAgent = &carDataAgent;
