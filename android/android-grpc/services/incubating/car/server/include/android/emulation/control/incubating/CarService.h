@@ -11,10 +11,12 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
+#pragma once
 
 #include <grpcpp/grpcpp.h>
 
 #include "android/console.h"
+#include "android/emulation/control/car_data_agent.h"
 
 namespace android {
 namespace emulation {
@@ -22,7 +24,9 @@ namespace control {
 namespace incubating {
 
 grpc::Service* getCarService(const AndroidConsoleAgents* agents);
-}
+grpc::Service* getCarServiceWithAgent(const QCarDataAgent* carDataAgent);
+
+}  // namespace incubating
 }  // namespace control
 }  // namespace emulation
 }  // namespace android
