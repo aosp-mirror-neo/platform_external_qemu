@@ -35,6 +35,8 @@
 #include <string>
 #include <utility>
 
+#undef ERROR
+#undef ERROR_INVALID_OPERATION
 #include "VehicleHalProto.pb.h"
 #include "android/skin/qt/extended-pages/car-data-emulation/checkbox-dialog.h"
 #include "android/skin/qt/extended-pages/car-data-emulation/vehicle_constants_generated.h"

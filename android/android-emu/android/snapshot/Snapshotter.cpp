@@ -892,10 +892,9 @@ void Snapshotter::deleteSnapshot(const char* name) {
 }
 
 void Snapshotter::invalidateSnapshot(const char* name) {
-    std::string_view nameString = name ? name : kDefaultBootSnapshot;
-    auto nameValidated = base::c_str(nameString);
+    const std::string nameValidated(name ? name : kDefaultBootSnapshot);
 
-    Snapshot tombstone(nameValidated);
+    Snapshot tombstone(nameValidated.c_str());
 
     if (name == mLoadedSnapshotFile) {
         // We're deleting the "loaded" snapshot, so first finish any pending
@@ -918,15 +917,15 @@ void Snapshotter::invalidateSnapshot(const char* name) {
     mVmOperations.snapshotDelete(name, this, nullptr);
 
     // then delete kRamFileName / kTexturesFileName / kMappedRamFileName
-    path_delete_file(
-            PathUtils::join(getSnapshotDir(nameValidated), kRamFileName)
-                    .c_str());
-    path_delete_file(
-            PathUtils::join(getSnapshotDir(nameValidated), kTexturesFileName)
-                    .c_str());
-    path_delete_file(
-            PathUtils::join(getSnapshotDir(nameValidated), kMappedRamFileName)
-                    .c_str());
+    path_delete_file(PathUtils::join(getSnapshotDir(nameValidated.c_str()),
+                                     kRamFileName)
+                             .c_str());
+    path_delete_file(PathUtils::join(getSnapshotDir(nameValidated.c_str()),
+                                     kTexturesFileName)
+                             .c_str());
+    path_delete_file(PathUtils::join(getSnapshotDir(nameValidated.c_str()),
+                                     kMappedRamFileName)
+                             .c_str());
 
     tombstone.saveFailure(FailureReason::Tombstone);
 }
@@ -1086,7 +1085,7 @@ bool Snapshotter::onDeletingComplete(const char* name, int res) {
             mLoader.reset();
         }
         if (!mIsInvalidating) {
-            path_delete_dir(base::c_str(Snapshot::dataDir(name)));
+            path_delete_dir(Snapshot::dataDir(name).c_str());
         }
     }
 #ifndef AEMU_MIN

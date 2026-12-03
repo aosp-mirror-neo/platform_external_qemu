@@ -20,11 +20,11 @@ if(WINDOWS_MSVC_X86_64)
            offworld.proto
            point.proto
            route.proto
-           sensor_session.proto
+           ${AEMU_PROTO_DIR}/services/incubating/car/sensor_session.proto
            sim_access_rules.proto
            ${AEMU_PROTO_DIR}/services/snapshot/snapshot.proto
            snapshot_deps.proto
-           VehicleHalProto.proto
+           ${AEMU_PROTO_DIR}/services/incubating/car/VehicleHalProto.proto
            verified_boot_config.proto
            xr_emulator_conn.proto
            lights_conn.proto
@@ -50,11 +50,11 @@ else()
            offworld.proto
            point.proto
            route.proto
-           sensor_session.proto
+           ${AEMU_PROTO_DIR}/services/incubating/car/sensor_session.proto
            sim_access_rules.proto
            ${AEMU_PROTO_DIR}/services/snapshot/snapshot.proto
            snapshot_deps.proto
-           VehicleHalProto.proto
+           ${AEMU_PROTO_DIR}/services/incubating/car/VehicleHalProto.proto
            verified_boot_config.proto
            xr_emulator_conn.proto
            lights_conn.proto

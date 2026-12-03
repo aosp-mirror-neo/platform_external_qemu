@@ -140,7 +140,6 @@
 #endif
 
 using android::base::AutoLock;
-using android::base::c_str;
 using android::base::kNullopt;
 using android::base::LazyInstance;
 using android::base::Lock;
@@ -2720,7 +2719,7 @@ void EmulatorQtWindow::installDone(ApkInstaller::Result result,
 
         case ApkInstaller::Result::kInstallFailed:
             msg = tr("The APK failed to install.<br/> Error: %1")
-                          .arg(c_str(errorString).get());
+                          .arg(std::string(errorString).c_str());
             break;
 
         default:
@@ -2790,16 +2789,17 @@ void EmulatorQtWindow::adbPushDone(std::string_view filePath,
             return;
         case FilePusher::Result::ProcessStartFailure:
             msg = tr("Could not launch process to copy %1")
-                          .arg(c_str(filePath).get());
+                          .arg(std::string(filePath).c_str());
             break;
         case FilePusher::Result::FileReadError:
-            msg = tr("Could not locate %1").arg(c_str(filePath).get());
+            msg = tr("Could not locate %1").arg(std::string(filePath).c_str());
             break;
         case FilePusher::Result::AdbPushFailure:
-            msg = tr("'adb push' failed for %1").arg(c_str(filePath).get());
+            msg = tr("'adb push' failed for %1")
+                          .arg(std::string(filePath).c_str());
             break;
         default:
-            msg = tr("Could not copy %1").arg(c_str(filePath).get());
+            msg = tr("Could not copy %1").arg(std::string(filePath).c_str());
     }
     showErrorDialog(msg, tr("File Copy"));
 }

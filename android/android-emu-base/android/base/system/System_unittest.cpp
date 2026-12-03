@@ -380,6 +380,8 @@ TEST(System, pathOperations) {
     EXPECT_LT(0U, fileSize);
 
     // Test creation time getter.
+    EXPECT_FALSE(sys->pathCreationTime(""));
+    EXPECT_FALSE(sys->pathModificationTime(""));
     auto createTime = sys->pathCreationTime(fooPath);
 #ifdef __linux__
     EXPECT_FALSE(createTime);

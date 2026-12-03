@@ -331,7 +331,7 @@ bool FfmpegRecorderImpl::initOutputContext(std::string_view filename,
     // allocate the output media context
     AVFormatContext* outputCtx;
     avformat_alloc_output_context2(&outputCtx, nullptr,
-                                   android::base::c_str(containerFormat),
+                                   std::string(containerFormat).c_str(),
                                    mEncodedOutputPath.c_str());
     if (outputCtx == nullptr) {
         LOG(ERROR) << "avformat_alloc_output_context2 failed";

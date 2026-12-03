@@ -36,6 +36,34 @@
 
 class QShowEvent;
 
+namespace {
+
+void restoreSavedTvAnimationState(const QSettings& avdSpecificSettings,
+                                  const QAndroidVirtualSceneAgent* agent) {
+    if (!agent || !agent->setAnimationState ||
+        !avdSpecificSettings.contains(
+                Ui::Settings::PER_AVD_VIRTUAL_SCENE_TV_ANIMATION)) {
+        return;
+    }
+    VirtualSceneAnimationInfo animInfo = {};
+    const bool hasTimedAnimation =
+            agent->getAnimationInfo &&
+            agent->getAnimationInfo(VIRTUAL_SCENE_ENVIRONMENT_NAME,
+                                    &animInfo) &&
+            animInfo.durationUs > 0;
+    if (hasTimedAnimation) {
+        return;
+    }
+    const bool savedAnimationState =
+            avdSpecificSettings
+                    .value(Ui::Settings::PER_AVD_VIRTUAL_SCENE_TV_ANIMATION,
+                           true)
+                    .toBool();
+    agent->setAnimationState(savedAnimationState);
+}
+
+}  // namespace
+
 const QAndroidVirtualSceneAgent* CameraVirtualSceneSubpage::sVirtualSceneAgent =
         nullptr;
 
@@ -228,8 +256,11 @@ void CameraVirtualSceneSubpage::loadUi() {
                 }
             });
 
-    // Set UI display to correct state.
-    mUi->toggleTV->setChecked(sVirtualSceneAgent->getAnimationState());
+    // Set UI display to correct state without firing on_toggleTV_toggled().
+    {
+        QSignalBlocker blocker(mUi->toggleTV);
+        mUi->toggleTV->setChecked(sVirtualSceneAgent->getAnimationState());
+    }
 
     // Hide the environment button if there is no environment.ini
     const AvdInfo* avdInfo = getConsoleAgents()->settings->avdInfo();
@@ -240,6 +271,9 @@ void CameraVirtualSceneSubpage::loadUi() {
 
 // static
 void CameraVirtualSceneSubpage::loadInitialSettings() {
+    if (!sVirtualSceneAgent) {
+        return;
+    }
     const char* avdPath = path_getAvdContentPath(getConsoleAgents()->settings->hw()->avd_name);
     if (avdPath) {
         const QString avdSettingsFile =
@@ -254,10 +288,6 @@ void CameraVirtualSceneSubpage::loadInitialSettings() {
                 avdSpecificSettings
                         .value(Ui::Settings::PER_AVD_VIRTUAL_SCENE_POSTER_SIZES)
                         .toMap();
-        const bool savedAnimationState =
-                avdSpecificSettings
-                        .value(Ui::Settings::PER_AVD_VIRTUAL_SCENE_TV_ANIMATION)
-                        .toBool();
 
         // Send the saved posters to the virtual scene.  This is called early
         // during emulator startup.  If a poster has been set via a command line
@@ -281,7 +311,11 @@ void CameraVirtualSceneSubpage::loadInitialSettings() {
             }
         }
 
-        // Set animation state.
-        sVirtualSceneAgent->setAnimationState(savedAnimationState);
+        // Restore the 3D virtual scene TV animation toggle only if explicitly
+        // persisted and no timed video animation is active on the environment
+        // scene (called via ExtendedWindow::setAgent() during startup, and
+        // guarded against clobbering an already-loaded timed video on late
+        // agent injection).
+        restoreSavedTvAnimationState(avdSpecificSettings, sVirtualSceneAgent);
     }
 }

@@ -16,6 +16,8 @@
 
 ANDROID_BEGIN_HEADER
 
+#define VIRTUAL_SCENE_ENVIRONMENT_NAME "environment"
+
 typedef enum VirtualSceneAnimationPlaybackState {
     VIRTUAL_SCENE_ANIMATION_STATE_UNKNOWN = 0,
     VIRTUAL_SCENE_ANIMATION_STATE_PAUSED = 1,
@@ -64,6 +66,17 @@ typedef void (*EnumerateWebcamsCallback)(void* context,
 typedef void (*KeyValueCallback)(void* context,
                                  const char* key,
                                  const char* value);
+
+// Callback invoked synchronously with the current animation state on
+// subscription and on each subsequent animation state or frame update.
+//
+// |info| is valid only for the duration of the callback invocation; callers
+// must copy it by value if retaining it. Callbacks run synchronously under the
+// subscription lock and must be non-blocking; implementations must not call any
+// QAndroidVirtualSceneAgent subscription or state-mutating method re-entrantly
+// from within this callback.
+typedef void (*AnimationInfoCallback)(void* context,
+                                      const VirtualSceneAnimationInfo* info);
 
 typedef struct QAndroidVirtualSceneAgent {
     // Set the initial poster of the scene, loaded from persisted settings.
@@ -138,10 +151,21 @@ typedef struct QAndroidVirtualSceneAgent {
     bool (*updateAnimationInfo)(const char* scene,
                                 const VirtualSceneAnimationUpdate* update);
 
-    // Returns a pointer to EventNotificationSupport<VirtualSceneAnimationInfo>
-    // that fires when animation state, speed, position, scene, or playing
-    // frames update.
-    void* (*getAnimationInfoEventListener)();
+    // Subscribe to animation playback info for a named scene (nullptr or ""
+    // defaults to VIRTUAL_SCENE_ENVIRONMENT_NAME). Thread-safe. Atomically
+    // registers the subscriber and synchronously invokes |callback| once with
+    // the current animation info before returning a non-zero subscription ID.
+    // Returns 0 without invoking |callback| if |scene| is unknown or |callback|
+    // is null.
+    uint64_t (*subscribeAnimationInfo)(const char* scene,
+                                       void* context,
+                                       AnimationInfoCallback callback);
+
+    // Unsubscribe a previously registered animation info callback. Thread-safe
+    // and idempotent on 0 or unknown/already-removed IDs. Once this call
+    // returns, |callback| will not be invoked again. Must not be called
+    // re-entrantly from within |callback|.
+    void (*unsubscribeAnimationInfo)(uint64_t subscriptionId);
 
     // Reloads the environment, the scene and the settings, atomically applying
     // |initialAnimation| (if non-null) before updating the scene or notifying

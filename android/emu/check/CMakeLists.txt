@@ -39,6 +39,7 @@ if(NOT LINUX_AARCH64)
          android-emu-base
          android-emu-base-headers
          android-emu-check
+         android-emu-feature
          android-emu-files
          android-emu-metrics
          android-emu-metrics-mock-reporter

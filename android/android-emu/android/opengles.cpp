@@ -304,6 +304,43 @@ void RendererUnmapMemoryAsyncCallback(uint64_t gpa, uint64_t size) {
 }
 
 
+// Enables VulkanAllocateHostMemory in the |features| that are about to be
+// submitted to gfxstream when it is needed to keep host visible memory page
+// aligned. gfxstream used to do this by itself.
+static void ensureAlignedHostVisibleVulkanMemory(
+        gfxstream::host::FeatureSet* features) {
+#ifdef _WIN32
+    // TODO: optimize host visible allocations on the guest side to avoid
+    // getting out of memory cases with lavapipe on other platforms.
+    if (!features->GlDirectMem.enabled() && features->VirtioGpuNext.enabled()) {
+        // Host visible memory that will be mapped into the guest virtual
+        // machines needs to be page aligned in some way:
+        const bool hostVisibleMemoryAllocationModeLikelyAligned =
+                // Vulkan VK_EXT_external_memory_* allocations are expected to
+                // be aligned:
+                features->ExternalBlob.enabled() ||
+                // Gfxstream will ensure alignment with memfd/shmem
+                // allocations:
+                features->SystemBlob.enabled() ||
+                // Gfxstream will ensure alignment with host allocations:
+                features->VulkanAllocateHostMemory.enabled();
+
+        if (!hostVisibleMemoryAllocationModeLikelyAligned) {
+            // Enable VulkanAllocateHostMemory as a fallback and avoid
+            // unaligned host visible mappings
+            features->VulkanAllocateHostMemory.setEnabled(true);
+            features->VulkanAllocateHostMemory.setReason(
+                    "Ensure host allocations are aligned to "
+                    "avoid VMM errors when mapping.");
+            dinfo("Enabling VulkanAllocateHostMemory: %s",
+                  features->VulkanAllocateHostMemory.getReason().c_str());
+        }
+    }
+#else
+    (void)features;
+#endif
+}
+
 static int startOpenglesRendererImpl(
         int width,
         int height,
@@ -515,6 +552,17 @@ static int startOpenglesRendererImpl(
                 absl::StrAppend(&reportGfxstreamFeatures, gfxstreamFeatures.VulkanValidationExcludeFilter.getName(), "=", opts->vulkan_validation_exclude_filter, ", ");
             }
         }
+    }
+
+    // Last change to the features before they are submitted to gfxstream.
+    const bool hostMemoryAlreadyEnabled =
+            gfxstreamFeatures.VulkanAllocateHostMemory.enabled();
+    ensureAlignedHostVisibleVulkanMemory(&gfxstreamFeatures);
+    if (!hostMemoryAlreadyEnabled &&
+        gfxstreamFeatures.VulkanAllocateHostMemory.enabled()) {
+        absl::StrAppend(&reportGfxstreamFeatures,
+                        gfxstreamFeatures.VulkanAllocateHostMemory.getName(),
+                        ", ");
     }
 
     crashhandler_add_string("gfxstream_features", reportGfxstreamFeatures.c_str());

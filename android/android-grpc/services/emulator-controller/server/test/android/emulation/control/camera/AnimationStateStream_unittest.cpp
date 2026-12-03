@@ -18,14 +18,17 @@
 #include <gtest/gtest.h>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstring>
+#include <functional>
 #include <limits>
 #include <memory>
 #include <mutex>
 #include <string>
+#include <utility>
 
-#include "aemu/base/EventNotificationSupport.h"
 #include "android/emulation/control/virtual_scene_agent.h"
+#include "android/virtualscene/AnimationInfoDispatcher.h"
 #include "emulator_controller.grpc.pb.h"
 #include "emulator_controller.pb.h"
 #include "google/protobuf/empty.pb.h"
@@ -35,10 +38,44 @@ namespace emulation {
 namespace control {
 namespace {
 
-class FakeAnimationPublisher : public android::base::EventNotificationSupport<
-                                       VirtualSceneAnimationInfo> {
+class NotifyingAnimationDispatcher {
 public:
-    void publish(const VirtualSceneAnimationInfo& info) { fireEvent(info); }
+    uint64_t subscribe(uint64_t snapshotSeq,
+                       const VirtualSceneAnimationInfo& snapshotInfo,
+                       void* context,
+                       AnimationInfoCallback callback) {
+        const uint64_t id = mDispatcher.subscribe(snapshotSeq, snapshotInfo,
+                                                  context, callback);
+        mCv.notify_all();
+        return id;
+    }
+
+    void unsubscribe(uint64_t subscriptionId) {
+        mDispatcher.unsubscribe(subscriptionId);
+        {
+            std::lock_guard<std::mutex> guard(mWaitMutex);
+        }
+        mCv.notify_all();
+    }
+
+    void publish(uint64_t seq, const VirtualSceneAnimationInfo& info) {
+        mDispatcher.publish(seq, info);
+    }
+
+    size_t subscriberCount() const { return mDispatcher.subscriberCount(); }
+
+    bool waitForSubscriberCount(size_t expected,
+                                std::chrono::milliseconds timeout) {
+        std::unique_lock<std::mutex> guard(mWaitMutex);
+        return mCv.wait_for(guard, timeout, [this, expected]() {
+            return mDispatcher.subscriberCount() == expected;
+        });
+    }
+
+private:
+    android::virtualscene::AnimationInfoDispatcher mDispatcher;
+    std::mutex mWaitMutex;
+    std::condition_variable mCv;
 };
 
 struct FakeVirtualSceneBackend {
@@ -47,16 +84,18 @@ struct FakeVirtualSceneBackend {
     float playbackSpeed = 1.0f;
     uint64_t playbackPositionUs = 0;
     uint64_t durationUs = 0;
-    FakeAnimationPublisher publisher;
+    uint64_t seq = 0;
+    std::function<void()> onAfterSubscribeSnapshotHook;
+    NotifyingAnimationDispatcher dispatcher;
 
     static bool isEnvironment(const char* scene) {
         return !scene || scene[0] == '\0' ||
-               std::strcmp(scene, "environment") == 0;
+               std::strcmp(scene, VIRTUAL_SCENE_ENVIRONMENT_NAME) == 0;
     }
 
     VirtualSceneAnimationInfo snapshotLocked() const {
         VirtualSceneAnimationInfo info = {};
-        info.scene = "environment";
+        info.scene = VIRTUAL_SCENE_ENVIRONMENT_NAME;
         if (durationUs == 0) {
             info.state = VIRTUAL_SCENE_ANIMATION_STATE_UNKNOWN;
             return info;
@@ -78,55 +117,99 @@ struct FakeVirtualSceneBackend {
         return true;
     }
 
+    uint64_t subscribeInfo(const char* scene,
+                           void* context,
+                           AnimationInfoCallback callback) {
+        if (!callback || !isEnvironment(scene)) {
+            return 0;
+        }
+        uint64_t snapshotSeq = 0;
+        VirtualSceneAnimationInfo snapshotInfo = {};
+        std::function<void()> hook;
+        {
+            std::lock_guard<std::mutex> guard(lock);
+            snapshotSeq = ++seq;
+            snapshotInfo = snapshotLocked();
+            hook = std::move(onAfterSubscribeSnapshotHook);
+        }
+        if (hook) {
+            hook();
+        }
+        return dispatcher.subscribe(snapshotSeq, snapshotInfo, context,
+                                    callback);
+    }
+
+    void unsubscribeInfo(uint64_t subscriptionId) {
+        dispatcher.unsubscribe(subscriptionId);
+    }
+
+    void initializeVideoScene(uint64_t videoDurationUs) {
+        uint64_t nextSeq = 0;
+        VirtualSceneAnimationInfo updated = {};
+        {
+            std::lock_guard<std::mutex> guard(lock);
+            durationUs = videoDurationUs;
+            playbackPositionUs = 0;
+            playing = true;
+            playbackSpeed = 1.0f;
+            nextSeq = ++seq;
+            updated = snapshotLocked();
+        }
+        dispatcher.publish(nextSeq, updated);
+    }
+
+    void uninitializeScene() {
+        uint64_t nextSeq = 0;
+        VirtualSceneAnimationInfo updated = {};
+        {
+            std::lock_guard<std::mutex> guard(lock);
+            durationUs = 0;
+            playbackPositionUs = 0;
+            nextSeq = ++seq;
+            updated = snapshotLocked();
+        }
+        dispatcher.publish(nextSeq, updated);
+    }
+
     bool updateInfo(const char* scene,
                     const VirtualSceneAnimationUpdate* update) {
         if (!update || !isEnvironment(scene)) {
             return false;
         }
+        uint64_t nextSeq = 0;
         VirtualSceneAnimationInfo updated = {};
-        bool changed = false;
         {
             std::lock_guard<std::mutex> guard(lock);
             if (update->hasState) {
-                bool nextPlaying = (update->state ==
-                                    VIRTUAL_SCENE_ANIMATION_STATE_PLAYING);
-                if (playing != nextPlaying) {
-                    playing = nextPlaying;
-                    changed = true;
-                }
+                playing = (update->state ==
+                           VIRTUAL_SCENE_ANIMATION_STATE_PLAYING);
             }
             if (update->hasPlaybackSpeed) {
-                if (playbackSpeed != update->playbackSpeed) {
-                    playbackSpeed = update->playbackSpeed;
-                    changed = true;
-                }
+                playbackSpeed = update->playbackSpeed;
             }
             if (update->hasPlaybackPositionUs) {
-                uint64_t clamped = (durationUs > 0 &&
-                                    update->playbackPositionUs > durationUs)
-                                           ? durationUs
-                                           : update->playbackPositionUs;
-                if (playbackPositionUs != clamped) {
-                    playbackPositionUs = clamped;
-                    changed = true;
-                }
+                playbackPositionUs = (durationUs > 0 &&
+                                      update->playbackPositionUs > durationUs)
+                                             ? durationUs
+                                             : update->playbackPositionUs;
             }
+            nextSeq = ++seq;
             updated = snapshotLocked();
         }
-        if (changed) {
-            publisher.publish(updated);
-        }
+        dispatcher.publish(nextSeq, updated);
         return true;
     }
 
+    std::pair<uint64_t, VirtualSceneAnimationInfo> snapshotFrameUpdate(
+            uint64_t nextPositionUs) {
+        std::lock_guard<std::mutex> guard(lock);
+        playbackPositionUs = nextPositionUs;
+        return {++seq, snapshotLocked()};
+    }
+
     void advanceFrame(uint64_t nextPositionUs) {
-        VirtualSceneAnimationInfo updated = {};
-        {
-            std::lock_guard<std::mutex> guard(lock);
-            playbackPositionUs = nextPositionUs;
-            updated = snapshotLocked();
-        }
-        publisher.publish(updated);
+        auto [nextSeq, updated] = snapshotFrameUpdate(nextPositionUs);
+        dispatcher.publish(nextSeq, updated);
     }
 };
 
@@ -140,9 +223,16 @@ const QAndroidVirtualSceneAgent kFakeVirtualSceneAgent = {
         .updateAnimationInfo = [](const char* scene,
                                   const VirtualSceneAnimationUpdate* update)
                 -> bool { return gBackend->updateInfo(scene, update); },
-        .getAnimationInfoEventListener = []() -> void* {
-            return &gBackend->publisher;
+        .subscribeAnimationInfo =
+                [](const char* scene,
+                   void* context,
+                   AnimationInfoCallback callback) -> uint64_t {
+            return gBackend->subscribeInfo(scene, context, callback);
         },
+        .unsubscribeAnimationInfo =
+                [](uint64_t subscriptionId) {
+                    gBackend->unsubscribeInfo(subscriptionId);
+                },
 };
 
 class TestAnimationStateService final
@@ -197,6 +287,9 @@ protected:
         if (mServer) {
             mServer->Shutdown();
             mServer->Wait();
+        }
+        if (mBackend) {
+            EXPECT_EQ(mBackend->dispatcher.subscriberCount(), 0u);
         }
         mService.reset();
         mStream.reset();
@@ -380,17 +473,18 @@ TEST_F(AnimationStateStreamTest, StreamsInitialStateChangesAndPlayingFrames) {
         EXPECT_EQ(unknownEvt.state(), AnimationState::STATE_UNKNOWN);
         EXPECT_FALSE(unknownEvt.has_duration_ms());
         unknownCtx.TryCancel();
+        (void)unknownReader->Finish();
+        EXPECT_TRUE(mBackend->dispatcher.waitForSubscriberCount(
+                0u, std::chrono::seconds(5)));
     }
 
-    mBackend->durationUs = 10'000'000;
-    mBackend->playbackPositionUs = 0;
-    mBackend->playing = true;
-    mBackend->playbackSpeed = 1.0f;
+    mBackend->initializeVideoScene(10'000'000);
 
     grpc::ClientContext streamCtx;
     streamCtx.set_deadline(std::chrono::system_clock::now() +
                            std::chrono::seconds(5));
     AnimationStateTarget streamReq;
+    streamReq.set_scene(VIRTUAL_SCENE_ENVIRONMENT_NAME);
     auto reader = mStub->streamAnimationState(&streamCtx, streamReq);
 
     // 1. Initial state emitted immediately on subscription.
@@ -400,14 +494,9 @@ TEST_F(AnimationStateStreamTest, StreamsInitialStateChangesAndPlayingFrames) {
     EXPECT_EQ(evt.playback_position_ms(), 0u);
     EXPECT_EQ(evt.duration_ms(), 10000u);
 
-    // Events for unrelated scenes are filtered out.
-    VirtualSceneAnimationInfo otherSceneEvt = {};
-    otherSceneEvt.scene = "other_scene";
-    otherSceneEvt.state = VIRTUAL_SCENE_ANIMATION_STATE_PAUSED;
-    otherSceneEvt.playbackSpeed = 2.0f;
-    otherSceneEvt.playbackPositionUs = 999'000;
-    otherSceneEvt.durationUs = 10'000'000;
-    mBackend->publisher.publish(otherSceneEvt);
+    // Sub-millisecond position changes within the same rounded millisecond do
+    // not emit duplicate protobuf messages.
+    mBackend->advanceFrame(200);
 
     // 2. Frame updates emitted while playing.
     mBackend->advanceFrame(33'333);
@@ -434,6 +523,202 @@ TEST_F(AnimationStateStreamTest, StreamsInitialStateChangesAndPlayingFrames) {
     EXPECT_EQ(evt.playback_position_ms(), 2500u);
 
     streamCtx.TryCancel();
+    (void)reader->Finish();
+    EXPECT_TRUE(mBackend->dispatcher.waitForSubscriberCount(
+            0u, std::chrono::seconds(5)));
+}
+
+TEST_F(AnimationStateStreamTest, StreamsBootTransitionAndUninitializeReset) {
+    // Subscribe while VirtualSceneManager is not yet initialized (durationUs ==
+    // 0), matching a gRPC client connecting right after gRPC starts on boot.
+    grpc::ClientContext streamCtx;
+    streamCtx.set_deadline(std::chrono::system_clock::now() +
+                           std::chrono::seconds(5));
+    AnimationStateTarget streamReq;
+    auto reader = mStub->streamAnimationState(&streamCtx, streamReq);
+
+    AnimationState evt;
+    ASSERT_TRUE(reader->Read(&evt));
+    EXPECT_EQ(evt.state(), AnimationState::STATE_UNKNOWN);
+    EXPECT_FALSE(evt.has_duration_ms());
+
+    // Boot completes environment initialization with a pre-configured video.
+    mBackend->initializeVideoScene(8'000'000);
+    ASSERT_TRUE(reader->Read(&evt));
+    EXPECT_EQ(evt.state(), AnimationState::STATE_PLAYING);
+    EXPECT_FLOAT_EQ(evt.playback_speed(), 1.0f);
+    EXPECT_EQ(evt.playback_position_ms(), 0u);
+    EXPECT_EQ(evt.duration_ms(), 8000u);
+
+    // Subsequent frame updates advance playback_position_ms.
+    mBackend->advanceFrame(33'333);
+    ASSERT_TRUE(reader->Read(&evt));
+    EXPECT_EQ(evt.state(), AnimationState::STATE_PLAYING);
+    EXPECT_EQ(evt.playback_position_ms(), 33u);
+    EXPECT_EQ(evt.duration_ms(), 8000u);
+
+    // Uninitializing the scene transitions subscribers back to STATE_UNKNOWN.
+    mBackend->uninitializeScene();
+    ASSERT_TRUE(reader->Read(&evt));
+    EXPECT_EQ(evt.state(), AnimationState::STATE_UNKNOWN);
+    EXPECT_FALSE(evt.has_duration_ms());
+
+    streamCtx.TryCancel();
+    (void)reader->Finish();
+}
+
+TEST_F(AnimationStateStreamTest,
+       DeliversSingleInitialStateAndDropsOutOfOrderSnapshots) {
+    // Simulate VirtualSceneManager::initialize() completing and publishing
+    // STATE_PLAYING right after subscribeAnimationInfo() snapshots
+    // STATE_UNKNOWN under mLock, before entering the dispatcher.
+    mBackend->onAfterSubscribeSnapshotHook = [this]() {
+        mBackend->initializeVideoScene(6'000'000);
+    };
+
+    grpc::ClientContext streamCtx;
+    streamCtx.set_deadline(std::chrono::system_clock::now() +
+                           std::chrono::seconds(5));
+    AnimationStateTarget streamReq;
+    auto reader = mStub->streamAnimationState(&streamCtx, streamReq);
+
+    // Because initializeVideoScene() has a newer sequence number, the
+    // subscriber receives STATE_PLAYING directly as its single initial message.
+    AnimationState evt;
+    ASSERT_TRUE(reader->Read(&evt));
+    EXPECT_EQ(evt.state(), AnimationState::STATE_PLAYING);
+    EXPECT_FLOAT_EQ(evt.playback_speed(), 1.0f);
+    EXPECT_EQ(evt.playback_position_ms(), 0u);
+    EXPECT_EQ(evt.duration_ms(), 6000u);
+
+    // Capture a frame snapshot at 100ms on the update thread, then pause at
+    // 250ms before the 100ms frame snapshot is published to the dispatcher.
+    auto [staleSeq, staleInfo] = mBackend->snapshotFrameUpdate(100'000);
+    {
+        grpc::ClientContext setCtx;
+        SetAnimationStateRequest setReq;
+        setReq.mutable_state()->set_state(AnimationState::STATE_PAUSED);
+        setReq.mutable_state()->set_playback_position_ms(250);
+        google::protobuf::Empty empty;
+        ASSERT_TRUE(mStub->setAnimationState(&setCtx, setReq, &empty).ok());
+    }
+    ASSERT_TRUE(reader->Read(&evt));
+    EXPECT_EQ(evt.state(), AnimationState::STATE_PAUSED);
+    EXPECT_EQ(evt.playback_position_ms(), 250u);
+
+    // Delayed publication of the older 100ms playing snapshot must be ignored,
+    // followed by a fresh resume update at 250ms.
+    mBackend->dispatcher.publish(staleSeq, staleInfo);
+    {
+        grpc::ClientContext setCtx;
+        SetAnimationStateRequest setReq;
+        setReq.mutable_state()->set_state(AnimationState::STATE_PLAYING);
+        google::protobuf::Empty empty;
+        ASSERT_TRUE(mStub->setAnimationState(&setCtx, setReq, &empty).ok());
+    }
+    ASSERT_TRUE(reader->Read(&evt));
+    EXPECT_EQ(evt.state(), AnimationState::STATE_PLAYING);
+    EXPECT_EQ(evt.playback_position_ms(), 250u);
+
+    streamCtx.TryCancel();
+    (void)reader->Finish();
+}
+
+TEST_F(AnimationStateStreamTest, MultipleConcurrentStreamsIsolateCancellation) {
+    mBackend->initializeVideoScene(9'000'000);
+
+    grpc::ClientContext ctx1;
+    ctx1.set_deadline(std::chrono::system_clock::now() +
+                      std::chrono::seconds(5));
+    grpc::ClientContext ctx2;
+    ctx2.set_deadline(std::chrono::system_clock::now() +
+                      std::chrono::seconds(5));
+    AnimationStateTarget req;
+    auto reader1 = mStub->streamAnimationState(&ctx1, req);
+    auto reader2 = mStub->streamAnimationState(&ctx2, req);
+
+    AnimationState evt1;
+    AnimationState evt2;
+    ASSERT_TRUE(reader1->Read(&evt1));
+    ASSERT_TRUE(reader2->Read(&evt2));
+    EXPECT_EQ(evt1.state(), AnimationState::STATE_PLAYING);
+    EXPECT_EQ(evt2.state(), AnimationState::STATE_PLAYING);
+    EXPECT_EQ(mBackend->dispatcher.subscriberCount(), 2u);
+
+    // Cancelling client 1 unsubscribes only client 1; client 2 keeps streaming.
+    ctx1.TryCancel();
+    (void)reader1->Finish();
+    EXPECT_TRUE(mBackend->dispatcher.waitForSubscriberCount(
+            1u, std::chrono::seconds(5)));
+
+    mBackend->advanceFrame(500'000);
+    ASSERT_TRUE(reader2->Read(&evt2));
+    EXPECT_EQ(evt2.playback_position_ms(), 500u);
+
+    ctx2.TryCancel();
+    (void)reader2->Finish();
+    EXPECT_TRUE(mBackend->dispatcher.waitForSubscriberCount(
+            0u, std::chrono::seconds(5)));
+}
+
+TEST(AnimationStateStreamAgentTest,
+     ReturnsUnimplementedWhenSubscriptionMissingOrRejected) {
+    auto testStreamStatus = [](const QAndroidVirtualSceneAgent* agent,
+                               const std::string& scene) {
+        AnimationStateStream stream(agent);
+        TestAnimationStateService service(&stream);
+        grpc::ServerBuilder builder;
+        builder.RegisterService(&service);
+        auto server = builder.BuildAndStart();
+        EXPECT_NE(server, nullptr);
+
+        auto stub = EmulatorController::NewStub(
+                server->InProcessChannel(grpc::ChannelArguments()));
+        grpc::ClientContext ctx;
+        ctx.set_deadline(std::chrono::system_clock::now() +
+                         std::chrono::seconds(5));
+        AnimationStateTarget req;
+        req.set_scene(scene);
+        auto reader = stub->streamAnimationState(&ctx, req);
+        AnimationState msg;
+        EXPECT_FALSE(reader->Read(&msg));
+        grpc::Status status = reader->Finish();
+        server->Shutdown();
+        server->Wait();
+        return status.error_code();
+    };
+
+    EXPECT_EQ(testStreamStatus(nullptr, ""), grpc::StatusCode::UNIMPLEMENTED);
+
+    const QAndroidVirtualSceneAgent missingSubscribe = {
+            .unsubscribeAnimationInfo = [](uint64_t) {},
+    };
+    EXPECT_EQ(testStreamStatus(&missingSubscribe, ""),
+              grpc::StatusCode::UNIMPLEMENTED);
+
+    const QAndroidVirtualSceneAgent missingUnsubscribe = {
+            .subscribeAnimationInfo = [](const char*, void*,
+                                         AnimationInfoCallback) -> uint64_t {
+                return 0;
+            },
+    };
+    EXPECT_EQ(testStreamStatus(&missingUnsubscribe, ""),
+              grpc::StatusCode::UNIMPLEMENTED);
+
+    const QAndroidVirtualSceneAgent stubReturningZero = {
+            .subscribeAnimationInfo = [](const char*, void*,
+                                         AnimationInfoCallback) -> uint64_t {
+                return 0;
+            },
+            .unsubscribeAnimationInfo = [](uint64_t) {},
+    };
+    EXPECT_EQ(testStreamStatus(&stubReturningZero, ""),
+              grpc::StatusCode::UNIMPLEMENTED);
+    EXPECT_EQ(testStreamStatus(&stubReturningZero,
+                               VIRTUAL_SCENE_ENVIRONMENT_NAME),
+              grpc::StatusCode::UNIMPLEMENTED);
+    EXPECT_EQ(testStreamStatus(&stubReturningZero, "nonexistent"),
+              grpc::StatusCode::INVALID_ARGUMENT);
 }
 
 }  // namespace

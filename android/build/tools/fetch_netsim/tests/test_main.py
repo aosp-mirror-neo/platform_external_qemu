@@ -15,6 +15,7 @@
 
 import argparse
 import importlib.util
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -154,12 +155,25 @@ class FetchNetsimMainTest(unittest.TestCase):
         self.mock_build_client = self.build_client_patcher.start()
         self.addCleanup(self.build_client_patcher.stop)
 
+        self.find_repo_root_patcher = mock.patch(
+            "aemu.main.find_repo_root", return_value=self.base_dir
+        )
+        self.mock_find_repo_root = self.find_repo_root_patcher.start()
+        self.addCleanup(self.find_repo_root_patcher.stop)
+
+        self.configure_logging_patcher = mock.patch(
+            "aemu.main.configure_logging"
+        )
+        self.mock_configure_logging = self.configure_logging_patcher.start()
+        self.addCleanup(self.configure_logging_patcher.stop)
+
         self.args = argparse.Namespace(
             token="fake-token",
             artifact="netsim-{target}-{bid}.zip",
             prefix="netsim",
             dry_run=False,
             dest=str(self.base_dir),
+            dest_branch="studio-main",
             branch="git_main-netsim-dev",
             targets="linux_x64,mac_x64,mac_aarch64,windows_x64",
             reviewers="rev@google.com",
@@ -384,6 +398,7 @@ class FetchNetsimMainTest(unittest.TestCase):
         self.assertEqual(len(self.repo_commands), 1)
         self.assertEqual(self.repo_commands[0][0], "repo")
         self.assertEqual(self.repo_commands[0][1], "upload")
+        self.assertIn("--destination=studio-main", self.repo_commands[0])
 
     @mock.patch("aemu.main.unzip_artifact")
     def test_fetch_and_commit_pending_build_updates_proto_on_first_successful_target(
@@ -421,6 +436,517 @@ class FetchNetsimMainTest(unittest.TestCase):
         self.assertNotIn("netsim_linux_x64", common_proto)
 
         self.assertEqual(len(self.repo_commands), 1)
+        self.assertIn("--destination=studio-main", self.repo_commands[0])
+
+    @mock.patch("aemu.main.unzip_artifact")
+    def test_fetch_and_commit_uses_custom_dest_branch(self, mock_unzip):
+        """fetch_and_commit() uploads to custom dest_branch when specified."""
+        mock_unzip.side_effect = make_fake_unzip(include_proto=True)
+        self.args.dest_branch = "emu-next-canary-release"
+
+        main.fetch_and_commit(
+            self.args,
+            bid="12345",
+            build_type="submitted",
+            destination_dir=self.base_dir,
+        )
+
+        self.assertEqual(len(self.repo_commands), 1)
+        self.assertIn(
+            "--destination=emu-next-canary-release", self.repo_commands[0]
+        )
+        msg = subprocess.run(
+            ["git", "-C", str(self.base_dir), "log", "-1", "--pretty=%B"],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+        self.assertIn("--dest-branch emu-next-canary-release", msg)
+
+    def test_prepare_dest_branch_fetches_and_tracks_dest_branch(self):
+        """prepare_dest_branch() fetches studio-main and overrides tracking."""
+        with tempfile.TemporaryDirectory() as remote_dir:
+            subprocess.run(
+                ["git", "init", "--bare", remote_dir],
+                check=True,
+                capture_output=True,
+            )
+            seed_dir = Path(self.temp_dir.name) / "seed"
+            subprocess.run(
+                ["git", "clone", remote_dir, str(seed_dir)],
+                check=True,
+                capture_output=True,
+            )
+            for key, val in [
+                ("user.name", "Test User"),
+                ("user.email", "test@google.com"),
+            ]:
+                subprocess.run(
+                    ["git", "-C", str(seed_dir), "config", key, val],
+                    check=True,
+                    capture_output=True,
+                )
+
+            (seed_dir / "state.txt").write_text("emu\n")
+            subprocess.run(
+                ["git", "-C", str(seed_dir), "add", "state.txt"],
+                check=True,
+                capture_output=True,
+            )
+            subprocess.run(
+                ["git", "-C", str(seed_dir), "commit", "-m", "emu commit"],
+                check=True,
+                capture_output=True,
+            )
+            subprocess.run(
+                [
+                    "git",
+                    "-C",
+                    str(seed_dir),
+                    "push",
+                    "origin",
+                    "HEAD:refs/heads/emu-main-dev",
+                ],
+                check=True,
+                capture_output=True,
+            )
+
+            (seed_dir / "state.txt").write_text("studio\n")
+            subprocess.run(
+                ["git", "-C", str(seed_dir), "add", "state.txt"],
+                check=True,
+                capture_output=True,
+            )
+            subprocess.run(
+                ["git", "-C", str(seed_dir), "commit", "-m", "studio commit"],
+                check=True,
+                capture_output=True,
+            )
+            subprocess.run(
+                [
+                    "git",
+                    "-C",
+                    str(seed_dir),
+                    "push",
+                    "origin",
+                    "HEAD:refs/heads/studio-main",
+                ],
+                check=True,
+                capture_output=True,
+            )
+            studio_sha = subprocess.run(
+                ["git", "-C", str(seed_dir), "rev-parse", "HEAD"],
+                capture_output=True,
+                text=True,
+                check=True,
+            ).stdout.strip()
+
+            # Simulate a shallow checkout currently pinned to emu-main-dev.
+            work_dir = Path(self.temp_dir.name) / "work"
+            subprocess.run(
+                [
+                    "git",
+                    "clone",
+                    "--depth=1",
+                    "--branch",
+                    "emu-main-dev",
+                    "--origin",
+                    "goog",
+                    f"file://{remote_dir}",
+                    str(work_dir),
+                ],
+                check=True,
+                capture_output=True,
+            )
+
+            main.prepare_dest_branch(
+                work_dir,
+                "netsim-17018400",
+                "studio-main",
+                dry_run=False,
+            )
+
+            self.assertEqual(
+                self.repo_commands,
+                [
+                    [
+                        "repo",
+                        "start",
+                        "netsim-17018400",
+                        "--rev",
+                        "refs/remotes/goog/studio-main",
+                    ]
+                ],
+            )
+            fetched_sha = subprocess.run(
+                [
+                    "git",
+                    "-C",
+                    str(work_dir),
+                    "rev-parse",
+                    "refs/remotes/goog/studio-main",
+                ],
+                capture_output=True,
+                text=True,
+                check=True,
+            ).stdout.strip()
+            self.assertEqual(fetched_sha, studio_sha)
+            merge_ref = subprocess.run(
+                [
+                    "git",
+                    "-C",
+                    str(work_dir),
+                    "config",
+                    "--get",
+                    "branch.netsim-17018400.merge",
+                ],
+                capture_output=True,
+                text=True,
+                check=True,
+            ).stdout.strip()
+            self.assertEqual(merge_ref, "refs/heads/studio-main")
+            remote_cfg = subprocess.run(
+                [
+                    "git",
+                    "-C",
+                    str(work_dir),
+                    "config",
+                    "--get",
+                    "branch.netsim-17018400.remote",
+                ],
+                capture_output=True,
+                text=True,
+                check=True,
+            ).stdout.strip()
+            self.assertEqual(remote_cfg, "goog")
+
+    def test_prepare_dest_branch_abandons_existing_branch(self):
+        """prepare_dest_branch() drops any stale branch with the same name."""
+        with tempfile.TemporaryDirectory() as remote_dir:
+            subprocess.run(
+                ["git", "init", "--bare", remote_dir],
+                check=True,
+                capture_output=True,
+            )
+            subprocess.run(
+                [
+                    "git",
+                    "-C",
+                    str(self.base_dir),
+                    "commit",
+                    "--allow-empty",
+                    "-m",
+                    "init",
+                ],
+                check=True,
+                capture_output=True,
+            )
+            subprocess.run(
+                [
+                    "git",
+                    "-C",
+                    str(self.base_dir),
+                    "remote",
+                    "add",
+                    "goog",
+                    remote_dir,
+                ],
+                check=True,
+                capture_output=True,
+            )
+            subprocess.run(
+                [
+                    "git",
+                    "-C",
+                    str(self.base_dir),
+                    "push",
+                    "goog",
+                    "HEAD:refs/heads/studio-main",
+                ],
+                check=True,
+                capture_output=True,
+            )
+            subprocess.run(
+                ["git", "-C", str(self.base_dir), "branch", "netsim-17018400"],
+                check=True,
+                capture_output=True,
+            )
+
+            main.prepare_dest_branch(
+                self.base_dir,
+                "netsim-17018400",
+                "studio-main",
+                dry_run=False,
+            )
+
+            self.assertEqual(
+                self.repo_commands,
+                [
+                    ["repo", "abandon", "netsim-17018400", "."],
+                    [
+                        "repo",
+                        "start",
+                        "netsim-17018400",
+                        "--rev",
+                        "refs/remotes/goog/studio-main",
+                    ],
+                ],
+            )
+
+    def test_prepare_dest_branch_dry_run_skips_git_and_repo(self):
+        """prepare_dest_branch() is a no-op for non-git dirs when dry_run=True."""
+        non_git_dir = Path(self.temp_dir.name) / "plain_dir"
+        non_git_dir.mkdir()
+        main.prepare_dest_branch(
+            non_git_dir,
+            "netsim-17018400",
+            "studio-main",
+            dry_run=True,
+        )
+        self.assertEqual(self.repo_commands, [])
+
+    def test_find_repo_root_returns_path_without_repo_dir(self):
+        """find_repo_root() returns a Path object even when .repo is absent."""
+        self.find_repo_root_patcher.stop()
+        try:
+            with mock.patch.object(Path, "is_dir", return_value=False):
+                root = main.find_repo_root(start_directory=self.base_dir)
+            self.assertIsInstance(root, Path)
+        finally:
+            self.find_repo_root_patcher.start()
+
+    def test_get_git_remote_raises_when_empty(self):
+        """get_git_remote() raises ValueError when no remotes are configured."""
+        with self.assertRaises(ValueError):
+            main.get_git_remote(self.base_dir)
+
+    def test_get_git_remote_falls_back_to_first_remote(self):
+        """get_git_remote() falls back to the first remote when goog is absent."""
+        subprocess.run(
+            ["git", "-C", str(self.base_dir), "remote", "add", "aosp", "url1"],
+            check=True,
+            capture_output=True,
+        )
+        subprocess.run(
+            [
+                "git",
+                "-C",
+                str(self.base_dir),
+                "remote",
+                "add",
+                "origin",
+                "url2",
+            ],
+            check=True,
+            capture_output=True,
+        )
+        self.assertEqual(main.get_git_remote(self.base_dir), "aosp")
+
+    def test_get_git_remote_prefers_goog(self):
+        """get_git_remote() prefers goog over other configured remotes."""
+        subprocess.run(
+            ["git", "-C", str(self.base_dir), "remote", "add", "aosp", "url1"],
+            check=True,
+            capture_output=True,
+        )
+        subprocess.run(
+            ["git", "-C", str(self.base_dir), "remote", "add", "goog", "url2"],
+            check=True,
+            capture_output=True,
+        )
+        self.assertEqual(main.get_git_remote(self.base_dir), "goog")
+
+    @mock.patch("aemu.main.fetch_and_commit")
+    @mock.patch("aemu.main.prepare_dest_branch")
+    @mock.patch("aemu.main.get_bid", return_value=("17018400", "submitted"))
+    def test_main_cli_defaults_dest_branch_to_studio_main(
+        self, mock_get_bid, mock_prepare, mock_fetch_and_commit
+    ):
+        """main() defaults --dest-branch to studio-main."""
+        with mock.patch.object(
+            sys,
+            "argv",
+            ["fetch-netsim", "--dest", str(self.base_dir), "--bid", "17018400"],
+        ):
+            main.main()
+
+        mock_get_bid.assert_called_once()
+        mock_prepare.assert_called_once_with(
+            self.base_dir.resolve(), "netsim-17018400", "studio-main", False
+        )
+        passed_args = mock_fetch_and_commit.call_args.args[0]
+        self.assertEqual(passed_args.dest_branch, "studio-main")
+        self.assertEqual(
+            self.repo_commands, [["repo", "abandon", "netsim-17018400", "."]]
+        )
+
+    @mock.patch("aemu.main.fetch_and_commit")
+    @mock.patch("aemu.main.prepare_dest_branch")
+    @mock.patch("aemu.main.get_bid", return_value=("17018400", "submitted"))
+    def test_main_cli_overrides_dest_branch(
+        self, _mock_get_bid, mock_prepare, mock_fetch_and_commit
+    ):
+        """main() forwards an explicit --dest-branch override."""
+        with mock.patch.object(
+            sys,
+            "argv",
+            [
+                "fetch-netsim",
+                "--dest",
+                str(self.base_dir),
+                "--bid",
+                "17018400",
+                "--dest-branch",
+                "emu-next-canary-release",
+            ],
+        ):
+            main.main()
+
+        mock_prepare.assert_called_once_with(
+            self.base_dir.resolve(),
+            "netsim-17018400",
+            "emu-next-canary-release",
+            False,
+        )
+        passed_args = mock_fetch_and_commit.call_args.args[0]
+        self.assertEqual(passed_args.dest_branch, "emu-next-canary-release")
+
+    @mock.patch("aemu.main.fetch_and_commit")
+    @mock.patch("aemu.main.prepare_dest_branch")
+    @mock.patch("aemu.main.get_bid", return_value=("17018400", "submitted"))
+    def test_main_resets_only_dest_dir_on_mid_run_failure(
+        self, _mock_get_bid, _mock_prepare, mock_fetch_and_commit
+    ):
+        """main() resets destination_dir without wiping sibling repo edits."""
+        dest_dir = self.base_dir / "netsim"
+        tracked = dest_dir / "linux-x86_64" / "netsimd"
+        tracked.parent.mkdir(parents=True, exist_ok=True)
+        tracked.write_text("original")
+        sibling = self.base_dir / "vulkan" / "icd.json"
+        sibling.parent.mkdir(parents=True, exist_ok=True)
+        sibling.write_text("base")
+        subprocess.run(
+            ["git", "-C", str(self.base_dir), "add", "."],
+            check=True,
+            capture_output=True,
+        )
+        subprocess.run(
+            ["git", "-C", str(self.base_dir), "commit", "-m", "initial"],
+            check=True,
+            capture_output=True,
+        )
+        sibling.write_text("uncommitted sibling edit")
+
+        untracked = dest_dir / "proto" / "netsim" / "new.proto"
+
+        def _fail_mid_run(_args, _bid, _build_type, target_dir):
+            tracked.write_text("modified")
+            subprocess.run(
+                ["git", "-C", str(target_dir), "add", "."],
+                check=True,
+                capture_output=True,
+            )
+            untracked.parent.mkdir(parents=True, exist_ok=True)
+            untracked.write_text("untracked")
+            raise subprocess.CalledProcessError(1, "repo upload")
+
+        mock_fetch_and_commit.side_effect = _fail_mid_run
+
+        with mock.patch.object(
+            sys,
+            "argv",
+            ["fetch-netsim", "--dest", str(dest_dir), "--bid", "17018400"],
+        ):
+            with self.assertRaises(SystemExit) as ctx:
+                main.main()
+
+        self.assertEqual(ctx.exception.code, 1)
+        self.assertEqual(tracked.read_text(), "original")
+        self.assertFalse(untracked.exists())
+        self.assertEqual(sibling.read_text(), "uncommitted sibling edit")
+        dest_status = subprocess.run(
+            ["git", "-C", str(dest_dir), "status", "--porcelain", "--", "."],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+        self.assertEqual(dest_status, "")
+        self.assertEqual(
+            self.repo_commands, [["repo", "abandon", "netsim-17018400", "."]]
+        )
+
+    @mock.patch("aemu.main.fetch_and_commit")
+    @mock.patch("aemu.main.prepare_dest_branch")
+    @mock.patch("aemu.main.get_bid", return_value=("17018400", "submitted"))
+    def test_main_cleans_untracked_files_with_relative_dest(
+        self, _mock_get_bid, _mock_prepare, mock_fetch_and_commit
+    ):
+        """main() cleans untracked files on failure even when --dest is relative."""
+        dest_dir = self.base_dir / "netsim"
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        subprocess.run(
+            ["git", "-C", str(self.base_dir), "commit", "--allow-empty", "-m", "init"],
+            check=True,
+            capture_output=True,
+        )
+        untracked = dest_dir / "linux-x86_64" / "netsimd"
+
+        def _create_untracked_and_fail(_args, _bid, _build_type, target_dir):
+            untracked_file = target_dir / "linux-x86_64" / "netsimd"
+            untracked_file.parent.mkdir(parents=True, exist_ok=True)
+            untracked_file.write_text("partial")
+            raise RuntimeError("boom")
+
+        mock_fetch_and_commit.side_effect = _create_untracked_and_fail
+        prev_cwd = os.getcwd()
+        os.chdir(self.base_dir)
+        self.addCleanup(os.chdir, prev_cwd)
+
+        with mock.patch.object(
+            sys,
+            "argv",
+            ["fetch-netsim", "--dest", "./netsim", "--bid", "17018400"],
+        ):
+            with self.assertRaises(RuntimeError):
+                main.main()
+
+        self.assertFalse(untracked.exists())
+        self.assertEqual(
+            self.repo_commands, [["repo", "abandon", "netsim-17018400", "."]]
+        )
+
+    @mock.patch(
+        "aemu.main.prepare_dest_branch", side_effect=ValueError("dirty tree")
+    )
+    @mock.patch("aemu.main.get_bid", return_value=("17018400", "submitted"))
+    def test_main_preserves_workspace_when_prepare_dest_branch_fails(
+        self, _mock_get_bid, _mock_prepare
+    ):
+        """main() does not reset pre-existing changes if branch setup fails."""
+        tracked = self.base_dir / "tracked.txt"
+        tracked.write_text("before")
+        subprocess.run(
+            ["git", "-C", str(self.base_dir), "add", "tracked.txt"],
+            check=True,
+            capture_output=True,
+        )
+        subprocess.run(
+            ["git", "-C", str(self.base_dir), "commit", "-m", "initial"],
+            check=True,
+            capture_output=True,
+        )
+        tracked.write_text("user edit")
+
+        with mock.patch.object(
+            sys,
+            "argv",
+            ["fetch-netsim", "--dest", str(self.base_dir), "--bid", "17018400"],
+        ):
+            with self.assertRaises(SystemExit) as ctx:
+                main.main()
+
+        self.assertEqual(ctx.exception.code, 1)
+        self.assertEqual(tracked.read_text(), "user edit")
 
 
 if __name__ == "__main__":

@@ -11,24 +11,65 @@
 
 #include "android/emulation/android_qemud.h"
 
+#include "aemu/base/async/Looper.h"
+#include "aemu/base/memory/LazyInstance.h"
 #include "aemu/base/synchronization/Lock.h"
 #include "android/utils/looper.h"
 #include "android/utils/misc.h"
 #include "android/utils/panic.h"
 
+#include "host-common/VmLock.h"
 #include "host-common/android_pipe_host.h"
+#include "android/emulation/android_pipe_internal.h"
 #include "android/emulation/qemud/android_qemud_client.h"
 #include "android/emulation/qemud/android_qemud_common.h"
 #include "android/emulation/qemud/android_qemud_multiplexer.h"
 #include "android/emulation/qemud/android_qemud_service.h"
 
 #include <algorithm>
+#include <unordered_map>
 
 #include <assert.h>
 #include <stdlib.h>
 
 namespace {
 android::base::Lock g_qemud_client_global_lock;
+
+// Lock ordering: VmLock (BQL) -> g_qemud_pipe_ready_lock (leaf lock).
+// Tracks QemudPipe instances awaiting deferred ready/wake delivery so callbacks
+// run only after the pipe backend finishes binding the loaded/created AndroidPipe
+// (e.g. ConnectorPipe swap on normal connect and VSockStream::vtblMain switch
+// after android_pipe_guest_load on VirtIOVSockDev).
+android::base::Lock g_qemud_pipe_ready_lock;
+uint64_t g_next_qemud_pipe_ready_token = 1;
+android::base::LazyInstance<std::unordered_map<uint64_t, QemudPipe*>>
+        g_pending_pipe_ready = LAZY_INSTANCE_INIT;
+
+// Keeps a QemudPipe allocation alive across callbacks that may synchronously
+// invoke _qemudPipe_closeFromGuest() (e.g. HostGoldfishPipeDevice inline close
+// inside clie_ready or clie_recv), deferring AFREE(pipe) until the outermost
+// active frame unwinds.
+class ScopedQemudPipeRef {
+public:
+    explicit ScopedQemudPipeRef(QemudPipe* pipe) : mPipe(pipe) {
+        if (mPipe != NULL) {
+            ++mPipe->active_callbacks;
+        }
+    }
+
+    ~ScopedQemudPipeRef() {
+        if (mPipe != NULL && --mPipe->active_callbacks == 0 &&
+            mPipe->guest_closed) {
+            AFREE(mPipe);
+        }
+    }
+
+    ScopedQemudPipeRef(const ScopedQemudPipeRef&) = delete;
+    ScopedQemudPipeRef& operator=(const ScopedQemudPipeRef&) = delete;
+
+private:
+    QemudPipe* mPipe;
+};
 }  // namespace
 
 /* Initializes QEMUD serial interface.
@@ -51,6 +92,102 @@ void qemud_client_global_lock_acquire() {
 
 void qemud_client_global_lock_release() {
     g_qemud_client_global_lock.unlock();
+}
+
+void qemud_pipe_cancel_pending_ready(QemudPipe* pipe) {
+    if (pipe == NULL) {
+        return;
+    }
+    ::android::base::AutoLock guard(g_qemud_pipe_ready_lock);
+    if (pipe->ready_token != 0) {
+        g_pending_pipe_ready->erase(pipe->ready_token);
+        pipe->ready_token = 0;
+    }
+}
+
+static QemudPipe* _qemudPipe_takePendingReady(uint64_t token) {
+    if (token == 0) {
+        return NULL;
+    }
+    ::android::base::AutoLock guard(g_qemud_pipe_ready_lock);
+    auto it = g_pending_pipe_ready->find(token);
+    if (it == g_pending_pipe_ready->end()) {
+        return NULL;
+    }
+    QemudPipe* pipe = it->second;
+    g_pending_pipe_ready->erase(it);
+    if (pipe != NULL) {
+        pipe->ready_token = 0;
+    }
+    return pipe;
+}
+
+static void _qemudPipe_deliverReadyLocked(QemudPipe* pipe) {
+    if (pipe == NULL || pipe->guest_closed || pipe->host_closed ||
+        pipe->client == NULL) {
+        return;
+    }
+    ScopedQemudPipeRef ref(pipe);
+    QemudClient* c = pipe->client;
+    qemud_client_notify_ready(c);
+    // Re-check liveness after clie_ready in case the callback closed the
+    // client or synchronously triggered _qemudPipe_closeFromGuest().
+    if (!pipe->guest_closed && !pipe->host_closed && pipe->client == c &&
+        pipe->hwpipe != NULL && qemud_client_is_allocated(c) && !c->closing) {
+        bool has_pending_messages = false;
+        {
+            ::android::base::AutoLock guard(g_qemud_client_global_lock);
+            has_pending_messages = (c->ProtocolSelector.Pipe.messages != NULL);
+        }
+        if (has_pending_messages) {
+            android_pipe_host_signal_wake(pipe->hwpipe, PIPE_WAKE_READ);
+        }
+    }
+}
+
+static void _qemudPipe_flushPendingReadyLocked(QemudPipe* pipe) {
+    if (pipe == NULL) {
+        return;
+    }
+    bool should_deliver = false;
+    {
+        ::android::base::AutoLock guard(g_qemud_pipe_ready_lock);
+        if (pipe->ready_token != 0) {
+            should_deliver = (g_pending_pipe_ready->erase(pipe->ready_token) > 0);
+            pipe->ready_token = 0;
+        }
+    }
+    if (should_deliver) {
+        _qemudPipe_deliverReadyLocked(pipe);
+    }
+}
+
+static void _qemudPipe_scheduleReady(QemudPipe* pipe) {
+    if (pipe == NULL || pipe->client == NULL) {
+        return;
+    }
+    auto* looper = reinterpret_cast<android::base::Looper*>(
+            pipe->looper != NULL ? pipe->looper : looper_getForThread());
+    if (looper == nullptr) {
+        _qemudPipe_deliverReadyLocked(pipe);
+        return;
+    }
+    uint64_t token = 0;
+    {
+        ::android::base::AutoLock guard(g_qemud_pipe_ready_lock);
+        token = g_next_qemud_pipe_ready_token++;
+        if (token == 0) {
+            token = g_next_qemud_pipe_ready_token++;
+        }
+        pipe->ready_token = token;
+        (*g_pending_pipe_ready)[token] = pipe;
+    }
+    looper->scheduleCallback([token]() {
+        android::RecursiveScopedVmLockIfInstance vmlock;
+        if (QemudPipe* ready_pipe = _qemudPipe_takePendingReady(token)) {
+            _qemudPipe_deliverReadyLocked(ready_pipe);
+        }
+    });
 }
 
 /*------------------------------------------------------------------------------
@@ -158,6 +295,7 @@ _qemudPipe_init(void* hwpipe, void* _looper, const char* args) {
         pipe->service = sv;
         pipe->client = client;
         client->ProtocolSelector.Pipe.qemud_pipe = pipe;
+        _qemudPipe_scheduleReady(pipe);
     }
 
     return pipe;
@@ -168,6 +306,12 @@ _qemudPipe_init(void* hwpipe, void* _looper, const char* args) {
 static void
 _qemudPipe_closeFromGuest(void* opaque) {
     QemudPipe* pipe = static_cast<QemudPipe*>(opaque);
+    if (pipe == NULL || pipe->guest_closed) {
+        return;
+    }
+    ScopedQemudPipeRef ref(pipe);
+    pipe->guest_closed = 1;
+    qemud_pipe_cancel_pending_ready(pipe);
     QemudClient* client = pipe->client;
     D("%s", __FUNCTION__);
     if (client != NULL) {
@@ -184,11 +328,17 @@ _qemudPipe_sendBuffers(void* opaque,
                        const AndroidPipeBuffer* buffers,
                        int numBuffers) {
     QemudPipe* pipe = static_cast<QemudPipe*>(opaque);
+    if (pipe == NULL) {
+        return -1;
+    }
+    ScopedQemudPipeRef ref(pipe);
+    _qemudPipe_flushPendingReadyLocked(pipe);
     QemudClient* client = pipe->client;
     size_t transferred = 0;
 
-    if (client == NULL) {
-        D("%s: Unexpected NULL client", __FUNCTION__);
+    if (pipe->guest_closed || pipe->host_closed || client == NULL ||
+        !qemud_client_is_allocated(client) || client->closing) {
+        D("%s: Unexpected NULL or closing client", __FUNCTION__);
         return -1;
     }
 
@@ -301,11 +451,13 @@ _qemudPipe_wakeOn(void* opaque, int flags) {
     QemudPipe* qemud_pipe = (QemudPipe*) opaque;
     QemudClient* c = qemud_pipe->client;
     D("%s: -> %X", __FUNCTION__, flags);
+    if (c == NULL || qemud_pipe->guest_closed || qemud_pipe->host_closed ||
+        qemud_pipe->hwpipe == NULL) {
+        return;
+    }
     if (flags & PIPE_WAKE_READ) {
         if (c->ProtocolSelector.Pipe.messages != NULL) {
-            android_pipe_host_signal_wake(
-                    c->ProtocolSelector.Pipe.qemud_pipe->hwpipe,
-                    PIPE_WAKE_READ);
+            android_pipe_host_signal_wake(qemud_pipe->hwpipe, PIPE_WAKE_READ);
         }
     }
 }
@@ -313,6 +465,14 @@ _qemudPipe_wakeOn(void* opaque, int flags) {
 static void _qemudPipe_save(void* opaque, Stream* f) {
     QemudPipe* qemud_pipe = (QemudPipe*) opaque;
     QemudClient* c = qemud_pipe->client;
+    if (c == NULL) {
+        /* Pipe was already closed from the host while awaiting guest close;
+         * write an empty service name so _qemudPipe_load() returns NULL and
+         * signals forceClose=1. */
+        stream_put_be32(f, 1);
+        stream_put_byte(f, '\0');
+        return;
+    }
     QemudPipeMessage* msg = c->ProtocolSelector.Pipe.messages;
 
     /* save generic information */
@@ -370,14 +530,26 @@ static void* _qemudPipe_load(void* hwpipe,
     if (c == NULL)
         return NULL;
 
+    auto abort_pipe_load = [c]() -> void* {
+        if (qemud_client_is_allocated(c)) {
+            qemud_client_disconnect(c, 1);
+        }
+        return NULL;
+    };
+
     /* Load pending messages. */
     c->ProtocolSelector.Pipe.messages =
             _load_pipe_message(f, &c->ProtocolSelector.Pipe.last_msg);
 
     /* load client-specific state */
-    if (c->clie_load && c->clie_load(f, c, c->clie_opaque)) {
-        /* load failure */
-        return NULL;
+    if (c->clie_load) {
+        if (c->clie_load(f, c, c->clie_opaque)) {
+            /* load failure */
+            return abort_pipe_load();
+        }
+        if (!qemud_client_is_allocated(c) || c->closing) {
+            return abort_pipe_load();
+        }
     }
 
     /* load framing configuration */
@@ -390,18 +562,18 @@ static void* _qemudPipe_load(void* hwpipe,
         if (header_size > FRAME_HEADER_SIZE) {
             D("%s: load failed: payload buffer requires %u bytes, %d available\n",
               __FUNCTION__, header_size, FRAME_HEADER_SIZE);
-            return NULL;
+            return abort_pipe_load();
         }
         int ret;
         if ((ret = stream_read(f, c->header0, header_size)) != (int)header_size) {
             D("%s: frame header buffer load failed: expected %u bytes, got %d\n",
               __FUNCTION__, header_size, ret);
-            return NULL;
+            return abort_pipe_load();
         }
 
         /* payload sink */
         if ((ret = qemud_sink_load(f, c->payload)))
-            return NULL;
+            return abort_pipe_load();
 
         /* replace payload buffer by saved data */
         if (c->payload->buff) {
@@ -416,7 +588,9 @@ static void* _qemudPipe_load(void* hwpipe,
             D("%s: frame payload buffer load failed: expected %d bytes, got %d\n",
               __FUNCTION__, c->payload->size, ret);
             AFREE(c->payload->buff);
-            return NULL;
+            qemud_sink_reset(c->payload, 0, NULL);
+            c->need_header = 1;
+            return abort_pipe_load();
         }
     }
 
@@ -427,6 +601,7 @@ static void* _qemudPipe_load(void* hwpipe,
     qemud_pipe->service = sv;
     qemud_pipe->client = c;
     c->ProtocolSelector.Pipe.qemud_pipe = qemud_pipe;
+    _qemudPipe_scheduleReady(qemud_pipe);
 
     return qemud_pipe;
 }
@@ -447,11 +622,8 @@ static const AndroidPipeFuncs _qemudPipe_funcs = {
 /* Initializes QEMUD pipe interface.
  */
 static void _android_qemud_pipe_init(void) {
-    static bool _qemud_pipe_initialized = false;
-
-    if (!_qemud_pipe_initialized) {
+    if (!android_pipe_has_type("qemud")) {
         android_pipe_add_type("qemud", looper_getForThread(), &_qemudPipe_funcs);
-        _qemud_pipe_initialized = true;
     }
 }
 

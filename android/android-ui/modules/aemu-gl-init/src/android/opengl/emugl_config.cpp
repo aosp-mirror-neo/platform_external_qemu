@@ -1253,17 +1253,17 @@ bool emuglConfig_init(EmuglConfig* config,
         int vkMajor = 0;
         int vkMinor = 0;
         int vkPatch = 0;
-        // bug: 324086743
-        // we have to enable VulkanAllocateDeviceMemoryOnly
-        // to work around the kvm+amdgpu driver bug
-        // where kvm apparently error out with Bad Address
         emuglConfig_get_vulkan_hardware_gpu(&vkVendor, &vkMajor, &vkMinor,
                                             &vkPatch, nullptr, nullptr, nullptr,
                                             nullptr, nullptr, nullptr);
         if (vkVendor) {
+#if defined(__linux__)
             bool isAMD = (strncmp("AMD", vkVendor, 3) == 0);
             bool isIntel = (strncmp("Intel", vkVendor, 5) == 0);
-            bool isNvidia = (strncmp("NVIDIA", vkVendor, 6) == 0);
+            // bug: 324086743
+            // we have to enable VulkanAllocateDeviceMemoryOnly
+            // to work around the kvm+amdgpu driver bug
+            // where kvm apparently error out with Bad Address
             if (isAMD) {
                 feature_set_if_not_overridden(
                         kFeature_VulkanAllocateDeviceMemoryOnly, true);
@@ -1274,20 +1274,17 @@ bool emuglConfig_init(EmuglConfig* config,
                           vkVendor);
                 }
             }
-            bool hostMemoryOnWindows = false;
-            bool hostMemoryOnLinux = false;
-#if defined(__linux__)
-            hostMemoryOnLinux = (isIntel || isAMD);
-#endif
-#if defined(_WIN32)
+            const bool enableHostMemory = (isIntel || isAMD);
+#elif defined(_WIN32)
             // bug: 382621412
             // Nvidia GPUs can create BSODs and hangs when AEHD is enabled.
+            bool isNvidia = (strncmp("NVIDIA", vkVendor, 6) == 0);
             AndroidCpuAccelerator accelerator =
                     androidCpuAcceleration_getAccelerator();
-            hostMemoryOnWindows =
+            const bool enableHostMemory =
                     isNvidia && (accelerator == ANDROID_CPU_ACCELERATOR_AEHD);
 #endif
-            if (hostMemoryOnLinux || hostMemoryOnWindows) {
+            if (enableHostMemory) {
                 feature_set_if_not_overridden(kFeature_VulkanAllocateHostMemory,
                                               true);
                 if (fc::isEnabled(fc::VulkanAllocateHostMemory)) {

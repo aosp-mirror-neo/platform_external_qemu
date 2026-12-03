@@ -89,7 +89,7 @@ std::optional<TextureUtils::Result> TextureUtils::load(
         return loadJPEG(filename, orientation);
     } else {
         E("%s: Unsupported file format %s", __FUNCTION__,
-          base::c_str(extension).get());
+          std::string(extension).c_str());
         return {};
     }
 }
