@@ -447,6 +447,66 @@ static int inet_connect_addr(const InetSocketAddress *saddr,
     return sock;
 }
 
+bool inet_is_numeric_host(const char *host)
+{
+    struct in_addr in4;
+    struct in6_addr in6;
+    const char *zone;
+
+    if (!host || !host[0]) {
+        return false;
+    }
+
+    if (inet_pton(AF_INET, host, &in4) == 1) {
+        return true;
+    }
+
+    zone = strchr(host, '%');
+    if (zone) {
+        char addr_buf[INET6_ADDRSTRLEN];
+        size_t len = zone - host;
+
+        /* Require a non-empty zone ID and no additional '%' delimiters. */
+        if (len == 0 || len >= sizeof(addr_buf) ||
+            zone[1] == '\0' || strchr(zone + 1, '%')) {
+            return false;
+        }
+        memcpy(addr_buf, host, len);
+        addr_buf[len] = '\0';
+        return inet_pton(AF_INET6, addr_buf, &in6) == 1;
+    }
+
+    return inet_pton(AF_INET6, host, &in6) == 1;
+}
+
+int inet_connect_ai_flags(const InetSocketAddress *saddr, const char *host,
+                          bool use_v4mapped)
+{
+    int flags;
+
+    if (saddr->has_numeric && saddr->numeric) {
+        flags = AI_NUMERICHOST | AI_NUMERICSERV;
+    } else if (inet_is_numeric_host(host)) {
+        /*
+         * AI_ADDRCONFIG is intended to filter DNS lookups, not reject explicit
+         * numeric IP literals. On Linux hosts/containers without a non-loopback
+         * address for a family, the loopback interface still has 127.0.0.1 /
+         * ::1 and bind()/connect() succeed, yet glibc's AI_ADDRCONFIG fails
+         * getaddrinfo() with EAI_NONAME. Bypass AI_ADDRCONFIG and DNS lookups
+         * when the host is already a numeric IP.
+         */
+        flags = AI_NUMERICHOST;
+    } else {
+        flags = AI_CANONNAME | AI_ADDRCONFIG;
+    }
+
+    if (use_v4mapped) {
+        flags |= AI_V4MAPPED;
+    }
+
+    return flags;
+}
+
 static struct addrinfo *inet_parse_connect_saddr(InetSocketAddress *saddr,
                                                  Error **errp)
 {
@@ -457,10 +517,6 @@ static struct addrinfo *inet_parse_connect_saddr(InetSocketAddress *saddr,
 
     memset(&ai, 0, sizeof(ai));
 
-    ai.ai_flags = AI_CANONNAME | AI_ADDRCONFIG;
-    if (qatomic_read(&useV4Mapped)) {
-        ai.ai_flags |= AI_V4MAPPED;
-    }
     ai.ai_socktype = SOCK_STREAM;
     ai.ai_family = inet_ai_family_from_address(saddr, errp);
     if (*errp) {
@@ -471,6 +527,9 @@ static struct addrinfo *inet_parse_connect_saddr(InetSocketAddress *saddr,
         error_setg(errp, "host and/or port not specified");
         return NULL;
     }
+
+    ai.ai_flags = inet_connect_ai_flags(saddr, saddr->host,
+                                        qatomic_read(&useV4Mapped));
 
     /* lookup */
     rc = getaddrinfo(saddr->host, saddr->port, &ai, &res);
@@ -556,7 +615,6 @@ static int inet_dgram_saddr(InetSocketAddress *sraddr,
 
     /* lookup peer addr */
     memset(&ai,0, sizeof(ai));
-    ai.ai_flags = AI_CANONNAME | AI_V4MAPPED | AI_ADDRCONFIG;
     ai.ai_socktype = SOCK_DGRAM;
     ai.ai_family = inet_ai_family_from_address(sraddr, errp);
     if (*errp) {
@@ -572,6 +630,8 @@ static int inet_dgram_saddr(InetSocketAddress *sraddr,
         error_setg(errp, "remote port not specified");
         goto err;
     }
+
+    ai.ai_flags = inet_connect_ai_flags(sraddr, addr, true);
 
     if ((rc = getaddrinfo(addr, port, &ai, &peer)) != 0) {
         error_setg(errp, "address resolution failed for %s:%s: %s", addr, port,

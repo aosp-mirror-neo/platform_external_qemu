@@ -777,10 +777,36 @@ cc_test(
     ],
 )
 
+cc_test(
+    name = "qemu_sockets_test",
+    size = "small",
+    srcs = ["google/tests/qemu_sockets_test.cc"],
+    linkopts = select({
+        "@platforms//os:macos": [
+            "-framework CoreFoundation",
+            "-framework IOKit",
+        ],
+        "@goldfish_build//platforms:is_linux_x64": ["-lrt"],
+        "@goldfish_build//platforms:is_linux_aarch64": ["-lrt"],
+        "//conditions:default": [],
+    }),
+    linkstatic = True,
+    deps = [
+        ":libprintstub",
+        ":libqemuutil",
+        ":libqom",
+        ":qemu-headers",
+        "@googletest//:gtest_main",
+    ],
+)
+
 # Host unit tests that need no qemu-system binary.
 test_suite(
     name = "unit_tests",
-    tests = [":ram_gap_test"],
+    tests = [
+        ":qemu_sockets_test",
+        ":ram_gap_test",
+    ],
     visibility = ["//visibility:public"],
 )
 
