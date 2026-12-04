@@ -18,6 +18,7 @@ system_ss.add(files(
   'memory_mapping.c',
   'memory.c',
   'physmem.c',
+  'ram-gap.c',
   'qdev-monitor.c',
   'qtest.c',
   'rtc.c',

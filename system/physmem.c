@@ -44,6 +44,7 @@
 #include "system/tcg.h"
 #include "system/qtest.h"
 #include "system/physmem.h"
+#include "system/ram-gap.h"
 #include "system/ramblock.h"
 #include "qemu/timer.h"
 #include "qemu/config-file.h"
@@ -1788,52 +1789,34 @@ static void *file_ram_alloc(RAMBlock *block,
 }
 #endif
 
+/*
+ * Align blocks to start on a 'long' in the bitmap, which makes the
+ * bitmap sync'ing take the fast path.
+ */
+static inline uint64_t ram_gap_align(void)
+{
+    return (uint64_t)BITS_PER_LONG << TARGET_PAGE_BITS;
+}
+
 /* Allocate space within the ram_addr_t space that governs the
  * dirty bitmaps.
  * Called with the ramlist lock held.
  */
 static ram_addr_t find_ram_offset(ram_addr_t size)
 {
-    RAMBlock *block, *next_block;
-    ram_addr_t offset = RAM_ADDR_MAX, mingap = RAM_ADDR_MAX;
+    uint64_t offset;
 
     assert(size != 0); /* it would hand out same offset multiple times */
+    /* ram_gap_alloc() works in uint64_t and returns UINT64_MAX for no fit. */
+    QEMU_BUILD_BUG_ON(RAM_ADDR_MAX != UINT64_MAX);
 
-    if (QLIST_EMPTY_RCU(&ram_list.blocks)) {
-        return 0;
-    }
-
-    RAMBLOCK_FOREACH(block) {
-        ram_addr_t candidate, next = RAM_ADDR_MAX;
-
-        /* Align blocks to start on a 'long' in the bitmap
-         * which makes the bitmap sync'ing take the fast path.
-         */
-        candidate = block->offset + block->max_length;
-        candidate = ROUND_UP(candidate, BITS_PER_LONG << TARGET_PAGE_BITS);
-
-        /* Search for the closest following block
-         * and find the gap.
-         */
-        RAMBLOCK_FOREACH(next_block) {
-            if (next_block->offset >= candidate) {
-                next = MIN(next, next_block->offset);
-            }
-        }
-
-        /* If it fits remember our place and remember the size
-         * of gap, but keep going so that we might find a smaller
-         * gap to fill so avoiding fragmentation.
-         */
-        if (next - candidate >= size && next - candidate < mingap) {
-            offset = candidate;
-            mingap = next - candidate;
-        }
-
-        trace_find_ram_offset_loop(size, candidate, offset, next, mingap);
-    }
-
-    if (offset == RAM_ADDR_MAX) {
+    /*
+     * Pick the smallest aligned free range that fits (breaking ties by lowest
+     * offset) and reserve it in O(log N). Error paths in ram_block_add() roll
+     * the reservation back via ram_gap_free() under ram_list.mutex.
+     */
+    offset = ram_gap_alloc(&ram_list.free_ranges, size);
+    if (offset == UINT64_MAX) {
         fprintf(stderr, "Failed to find gap of requested size: %" PRIu64 "\n",
                 (uint64_t)size);
         abort();
@@ -2171,8 +2154,7 @@ static void ram_block_add(RAMBlock *new_block, Error **errp)
                           new_block->mr, &err);
             if (err) {
                 error_propagate(errp, err);
-                qemu_mutex_unlock_ramlist();
-                return;
+                goto out_unlock;
             }
         } else {
             new_block->host = qemu_anon_ram_alloc(new_block->max_length,
@@ -2182,8 +2164,7 @@ static void ram_block_add(RAMBlock *new_block, Error **errp)
                 error_setg_errno(errp, errno,
                                  "cannot set up guest memory '%s'",
                                  memory_region_name(new_block->mr));
-                qemu_mutex_unlock_ramlist();
-                return;
+                goto out_unlock;
             }
             memory_try_enable_merging(new_block->host, new_block->max_length);
             free_on_error = true;
@@ -2196,7 +2177,7 @@ static void ram_block_add(RAMBlock *new_block, Error **errp)
         if (!kvm_enabled()) {
             error_setg(errp, "cannot set up private guest memory for %s: KVM required",
                        object_get_typename(OBJECT(current_machine->cgs)));
-            goto out_free;
+            goto out_unlock;
         }
         assert(new_block->guest_memfd < 0);
 
@@ -2205,14 +2186,13 @@ static void ram_block_add(RAMBlock *new_block, Error **errp)
             error_setg_errno(errp, -ret,
                              "cannot set up private guest memory: discard currently blocked");
             error_append_hint(errp, "Are you using assigned devices?\n");
-            goto out_free;
+            goto out_unlock;
         }
 
         new_block->guest_memfd = kvm_create_guest_memfd(new_block->max_length,
                                                         0, errp);
         if (new_block->guest_memfd < 0) {
-            qemu_mutex_unlock_ramlist();
-            goto out_free;
+            goto out_unlock;
         }
 
         /*
@@ -2229,8 +2209,7 @@ static void ram_block_add(RAMBlock *new_block, Error **errp)
             error_setg(errp, "Failed to create ram block attribute");
             close(new_block->guest_memfd);
             ram_block_coordinated_discard_require(false);
-            qemu_mutex_unlock_ramlist();
-            goto out_free;
+            goto out_unlock;
         }
 
         /*
@@ -2294,7 +2273,10 @@ static void ram_block_add(RAMBlock *new_block, Error **errp)
     }
     return;
 
-out_free:
+out_unlock:
+    ram_gap_free(&ram_list.free_ranges, new_block->offset,
+                 new_block->max_length);
+    qemu_mutex_unlock_ramlist();
     if (free_on_error) {
         qemu_anon_ram_free(new_block->host, new_block->max_length);
         new_block->host = NULL;
@@ -2614,6 +2596,7 @@ void qemu_ram_free(RAMBlock *block)
     name = cpr_name(block->mr);
     cpr_delete_fd(name, 0);
     QLIST_REMOVE_RCU(block, next);
+    ram_gap_free(&ram_list.free_ranges, block->offset, block->max_length);
     ram_list.mru_block = NULL;
     /* Write list before version */
     smp_wmb();
@@ -3607,6 +3590,7 @@ void cpu_exec_init_all(void)
      * up front what their requirements are.
      */
     finalize_target_page_bits();
+    ram_gap_index_init(&ram_list.free_ranges, ram_gap_align());
     io_mem_init();
     memory_map_init();
 }

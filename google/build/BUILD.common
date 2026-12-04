@@ -1,5 +1,5 @@
 load("@bazel_skylib//rules:common_settings.bzl", "string_flag")
-load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library", "objc_library")
+load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library", "cc_test", "objc_library")
 load("@rules_license//rules:license.bzl", "license")
 load("@rules_python//python:defs.bzl", "py_binary")
 load("google/build/cc_interface_binary.bzl", "cc_headers_only", "cc_interface_binary")
@@ -643,6 +643,17 @@ qemu_qtest(
 )
 
 qemu_qtest(
+    name = "virtio-gpu-wakeup-test",
+    srcs = ["tests/qtest/virtio-gpu-wakeup-test.c"],
+)
+
+qemu_qtest(
+    name = "virtio-gpu-wakeup-test-aarch64",
+    srcs = ["tests/qtest/virtio-gpu-wakeup-test.c"],
+    arch = "aarch64",
+)
+
+qemu_qtest(
     name = "device-plug-test",
     srcs = ["tests/qtest/device-plug-test.c"],
 )
@@ -708,6 +719,7 @@ test_suite(
         ":rtc-test",
         ":test-netfilter",
         ":virtio-balloon-test",
+        ":virtio-gpu-wakeup-test",
     ],
 )
 
@@ -720,13 +732,87 @@ test_suite(
         ":numa-test-aarch64",
         ":qmp-test-aarch64",
         ":qos-test-aarch64",
+        ":virtio-gpu-wakeup-test-aarch64",
     ],
 )
 
+# CI runs this suite on every host through @goldfish//emulator:qtest.
 test_suite(
     name = "qtest",
     tests = [
         ":qtest_aarch64",
         ":qtest_x86_64",
+        ":unit_tests",
+    ],
+)
+
+# find_ram_offset() gap search (system/ram-gap.c, b/586072006). The QEMU
+# binaries build ram-gap.c with the rest of system/ and interval-tree.c in
+# libqemuutil; this library builds both for ram_gap_test and ram_gap_perf.
+cc_library(
+    name = "ram-gap",
+    srcs = [
+        "system/ram-gap.c",
+        "util/interval-tree.c",
+    ],
+    hdrs = [
+        "include/qemu/interval-tree.h",
+        "include/system/ram-gap.h",
+    ],
+    implementation_deps = [":qemu-headers"],
+    strip_include_prefix = "include",
+)
+
+cc_test(
+    name = "ram_gap_test",
+    size = "small",
+    srcs = ["google/tests/ram_gap_test.cc"],
+    deps = [
+        ":ram-gap",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_test(
+    name = "qemu_sockets_test",
+    size = "small",
+    srcs = ["google/tests/qemu_sockets_test.cc"],
+    linkopts = select({
+        "@platforms//os:macos": [
+            "-framework CoreFoundation",
+            "-framework IOKit",
+        ],
+        "@goldfish_build//platforms:is_linux_x64": ["-lrt"],
+        "@goldfish_build//platforms:is_linux_aarch64": ["-lrt"],
+        "//conditions:default": [],
+    }),
+    linkstatic = True,
+    deps = [
+        ":libprintstub",
+        ":libqemuutil",
+        ":libqom",
+        ":qemu-headers",
+        "@googletest//:gtest_main",
+    ],
+)
+
+# Host unit tests that need no qemu-system binary.
+test_suite(
+    name = "unit_tests",
+    tests = [
+        ":qemu_sockets_test",
+        ":ram_gap_test",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+cc_binary(
+    name = "ram_gap_perf",
+    testonly = True,
+    srcs = ["google/tests/ram_gap_perf.cc"],
+    tags = ["benchmark"],
+    deps = [
+        ":ram-gap",
+        "@google_benchmark//:benchmark",
     ],
 )

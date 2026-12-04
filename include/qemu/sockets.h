@@ -57,6 +57,9 @@ int socket_set_fast_reuse(int fd);
 
 int inet_ai_family_from_address(InetSocketAddress *addr,
                                 Error **errp);
+bool inet_is_numeric_host(const char *host);
+int inet_connect_ai_flags(const InetSocketAddress *saddr, const char *host,
+                          bool use_v4mapped);
 int inet_parse(InetSocketAddress *addr, const char *str, Error **errp);
 int inet_connect_saddr(InetSocketAddress *saddr, Error **errp);
 

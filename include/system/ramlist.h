@@ -6,6 +6,7 @@
 #include "qemu/rcu.h"
 #include "qemu/rcu_queue.h"
 #include "system/ram_addr.h"
+#include "system/ram-gap.h"
 
 typedef struct RAMBlockNotifier RAMBlockNotifier;
 
@@ -45,6 +46,8 @@ typedef struct RAMList {
     RAMBlock *mru_block;
     /* RCU-enabled, writes protected by the ramlist lock. */
     QLIST_HEAD(, RAMBlock) blocks;
+    /* Persistent free-range index; protected by the ramlist lock. */
+    RamGapIndex free_ranges;
     DirtyMemoryBlocks *dirty_memory[DIRTY_MEMORY_NUM];
     unsigned int num_dirty_blocks;
     uint32_t version;
