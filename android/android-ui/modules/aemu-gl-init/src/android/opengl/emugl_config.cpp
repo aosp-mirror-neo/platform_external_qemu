@@ -1076,16 +1076,19 @@ bool emuglConfig_init(EmuglConfig* config,
     }
 
 #if defined(__APPLE__) && !defined(__arm64__)
-    // Do not enable host vulkan driver (e.g. moltenvk), or
-    // lavapipe(b/462005807) on mac Intel
-    if (vulkan_mode_selected == "host" || vulkan_mode_selected == "lavapipe") {
-        vulkan_mode_selected = "swiftshader";
+    // Do not enable host vulkan driver on mac Intel
+    if (vulkan_mode_selected == "host") {
+        // Note: on mac intel, lavapipe is an alias for
+        // swiftshader ICD, as we don't generate prebuilts
+        // for lavapipe for mac intel
+        vulkan_mode_selected = "lavapipe";
     }
 #endif
 
-    if (vulkan_mode_selected == "swangle") {
-        // No 'swangle' for vulkan mode, use swiftshader
-        vulkan_mode_selected = "swiftshader";
+    if (vulkan_mode_selected == "swangle" ||
+        vulkan_mode_selected == "swiftshader") {
+        // No 'swangle' or 'swiftshader' for vulkan mode, use lavapipe
+        vulkan_mode_selected = "lavapipe";
     }
 
     // Select GLES mode
@@ -1116,6 +1119,13 @@ bool emuglConfig_init(EmuglConfig* config,
     // Android CDD requires GLES 3.1 for API 35 and higher
     const bool needsNativeGLES31 =
             (api_level >= 35) && !fc::isEnabled(fc::GuestAngle);
+    const bool vulkanIsNotDisabled =
+            (!agentsAvailable() || !fc::isOverridden(fc::Vulkan) ||
+             fc::isEnabled(fc::Vulkan));
+#ifdef __APPLE__
+    const bool canUseAngleOnVulkan =
+            (vulkan_mode_selected == "host") && vulkanIsNotDisabled;
+#endif
 
     // If nothing is enforced so far, and we're using 'auto' mode, decide
     // based on some other parameters and prefer host
@@ -1131,28 +1141,32 @@ bool emuglConfig_init(EmuglConfig* config,
             !sufficientHostVulkanDriver) {
             switchToSoftwareGles = true;
         }
+#ifdef __APPLE__
+        if (needsNativeGLES31 && !canUseAngleOnVulkan) {
+            dinfo("API level %d requires GLES 3.1, forcing software rendering for GLES.",
+                  api_level);
+            switchToSoftwareGles = true;
+        }
+#endif
         if (switchToSoftwareGles) {
             gles_mode_selected = "swangle";
-#ifdef __APPLE__
-        } else if (needsNativeGLES31) {
-            if (vulkan_mode_selected == "host" && hasMetal4()) {
-                // On macOS, native host OpenGL is deprecated and only supports
-                // GLES 3.0. When KosmicKrisp (Metal 4) host Vulkan is active,
-                // use ANGLE on Vulkan so GLES 3.1 and compute shaders are
-                // supported with hardware acceleration.
-                dinfo("API level %d requires GLES 3.1, using ANGLE on Vulkan for GLES.",
-                      api_level);
-                gles_mode_selected = "angle";
-            } else {
-                dinfo("API level %d requires GLES 3.1, forcing software rendering for GLES.",
-                      api_level);
-                gles_mode_selected = "swangle";
-            }
-#endif
         } else {
             gles_mode_selected = "host";
         }
     }
+
+#ifdef __APPLE__
+    if (gles_mode_selected == "host" && needsNativeGLES31 &&
+        canUseAngleOnVulkan) {
+        // On macOS, native host OpenGL is deprecated and only supports
+        // GLES 3.0. When host Vulkan is active, use ANGLE on Vulkan so
+        // GLES 3.1 and compute shaders are supported with hardware
+        // acceleration.
+        dinfo("API level %d requires GLES 3.1, using ANGLE on Vulkan for GLES.",
+              api_level);
+        gles_mode_selected = "angle";
+    }
+#endif
 
 #ifdef _WIN32
     // swangle / llvmpipe are not supported on Windows
@@ -1234,9 +1248,6 @@ bool emuglConfig_init(EmuglConfig* config,
 #if defined(__linux__) || defined(_WIN32)
     const bool hwGpuRequested = (emuglConfig_get_current_vulkan_renderer() ==
                                  SELECTED_RENDERER_HOST);
-    const bool vulkanIsNotDisabled =
-            (!agentsAvailable() || !fc::isOverridden(fc::Vulkan) ||
-             fc::isEnabled(fc::Vulkan));
     if (hwGpuRequested && vulkanIsNotDisabled) {
         char* vkVendor = nullptr;
         int vkMajor = 0;
@@ -1327,9 +1338,6 @@ void emuglConfig_setupEnv(const EmuglConfig* config) {
 #else
         system->envSet("ANDROID_EMU_VK_ICD", NULL);
 #endif
-    } else if ((strcmp(config->vulkan_backend, "swiftshader") == 0)) {
-        // Use Swiftshader vk icd if using swiftshader_indirect
-        system->envSet("ANDROID_EMU_VK_ICD", "swiftshader");
     } else {
         // Use lavapipe vk icd by default
         system->envSet("ANDROID_EMU_VK_ICD", "lavapipe");

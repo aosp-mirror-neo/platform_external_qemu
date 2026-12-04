@@ -16,7 +16,7 @@ void send_car_data(const char* msg, int length) {
 }
 
 void set_car_data_call_back(car_callback_t callback, void* context) {
-    set_car_call_back(callback, context);
+    register_car_callback(callback, context);
 }
 
 static const QCarDataAgent carDataAgent = {

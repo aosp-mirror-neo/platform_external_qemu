@@ -87,7 +87,7 @@ class CTestTask(BuildTask):
 
             if self.gfxstream:
                 env["VK_DRIVER_FILES"] = str(
-                    self.destination / "lib64" / "vulkan" / "vk_swiftshader_icd.json"
+                    self.destination / "lib64" / "vulkan" / "lvp_icd.json"
                 )
                 env["VK_ICD_FILENAMES"] = env["VK_DRIVER_FILES"]
                 env["LD_LIBRARY_PATH"] = str(
@@ -95,7 +95,7 @@ class CTestTask(BuildTask):
                     + ":"
                     + str(self.destination / "lib64" / "gles_swiftshader")
                 )
-                env["ANDROID_EMU_VK_ICD"] = "swiftshader"
+                env["ANDROID_EMU_VK_ICD"] = "lavapipe"
 
             try:
                 Command(

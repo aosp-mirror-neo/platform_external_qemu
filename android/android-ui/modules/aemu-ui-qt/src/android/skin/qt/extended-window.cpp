@@ -123,6 +123,7 @@ ExtendedWindow::ExtendedWindow(EmulatorQtWindow* eW, ToolWindow* tW)
         getConsoleAgents()->settings->android_qemu_mode()) {
         mExtendedUi->carRotaryPage->setAdbInterface(
                 mEmulatorWindow->getAdbInterface());
+        mExtendedUi->carRotaryPage->setCarDataAgent(getConsoleAgents()->car);
     }
 
     connect(mExtendedUi->settingsPage, SIGNAL(frameAlwaysChanged(bool)), this,
