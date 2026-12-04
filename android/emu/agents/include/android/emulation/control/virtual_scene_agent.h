@@ -10,9 +10,34 @@
 // GNU General Public License for more details.
 #pragma once
 
+#include <stdbool.h>
+#include <stdint.h>
 #include "android/utils/compiler.h"
 
 ANDROID_BEGIN_HEADER
+
+typedef enum VirtualSceneAnimationPlaybackState {
+    VIRTUAL_SCENE_ANIMATION_STATE_UNKNOWN = 0,
+    VIRTUAL_SCENE_ANIMATION_STATE_PAUSED = 1,
+    VIRTUAL_SCENE_ANIMATION_STATE_PLAYING = 2,
+} VirtualSceneAnimationPlaybackState;
+
+typedef struct VirtualSceneAnimationInfo {
+    const char* scene;
+    VirtualSceneAnimationPlaybackState state;
+    float playbackSpeed;
+    uint64_t playbackPositionUs;
+    uint64_t durationUs;
+} VirtualSceneAnimationInfo;
+
+typedef struct VirtualSceneAnimationUpdate {
+    bool hasState;
+    VirtualSceneAnimationPlaybackState state;
+    bool hasPlaybackSpeed;
+    float playbackSpeed;
+    bool hasPlaybackPositionUs;
+    uint64_t playbackPositionUs;
+} VirtualSceneAnimationUpdate;
 
 // Callback called to enumerate posters and their current values in the scene.
 //
@@ -101,6 +126,29 @@ typedef struct QAndroidVirtualSceneAgent {
     // Enumerate webcams available on the host. Synchronously calls the callback
     // for each webcam.
     void (*enumerateWebcams)(void* context, EnumerateWebcamsCallback callback);
+
+    // Get the animation playback info for a named scene (nullptr or "" defaults
+    // to "environment"). Returns false if the scene name is unknown.
+    bool (*getAnimationInfo)(const char* scene,
+                             VirtualSceneAnimationInfo* outInfo);
+
+    // Atomically update animation playback settings for a named scene (nullptr
+    // or "" defaults to "environment"). Returns false if the scene name or
+    // update values are invalid.
+    bool (*updateAnimationInfo)(const char* scene,
+                                const VirtualSceneAnimationUpdate* update);
+
+    // Returns a pointer to EventNotificationSupport<VirtualSceneAnimationInfo>
+    // that fires when animation state, speed, position, scene, or playing
+    // frames update.
+    void* (*getAnimationInfoEventListener)();
+
+    // Reloads the environment, the scene and the settings, atomically applying
+    // |initialAnimation| (if non-null) before updating the scene or notifying
+    // animation listeners.
+    bool (*reloadEnvironmentWithAnimationState)(
+            const char* environmentData,
+            const VirtualSceneAnimationUpdate* initialAnimation);
 } QAndroidVirtualSceneAgent;
 
 ANDROID_END_HEADER

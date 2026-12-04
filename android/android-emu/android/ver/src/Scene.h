@@ -138,6 +138,9 @@ public:
 
     uint64_t getFrameTimeUs() const { return mFrameTimeUs; }
     void setFrameTimeUs(uint64_t timeUs);
+    uint64_t getAnimationLengthUs() const;
+    float getPlaybackSpeed() const { return mPlaybackSpeed.value_or(1.0f); }
+    void setPlaybackSpeed(float speed);
 
     bool getBoundingBox(glm::vec3* outMin, glm::vec3* outMax) const;
 
@@ -184,7 +187,8 @@ private:
     std::unique_ptr<SceneOverlayObject> mOverlayObject;
     uint64_t mObjectsVersion = 0;
     uint64_t mFrameTimeUs = 0;
-    uint64_t mStartTimeUs = 0;
+    uint64_t mLastUpdateTimeUs = 0;
+    std::optional<float> mPlaybackSpeed;
     int mBaseRotation = 0;
 };
 

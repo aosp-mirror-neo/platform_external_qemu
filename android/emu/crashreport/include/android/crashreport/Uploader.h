@@ -26,5 +26,11 @@ enum class UploadResult {
 UploadResult ProcessPendingReport(
         crashpad::CrashReportDatabase* database_,
         const crashpad::CrashReportDatabase::Report& report);
+
+// Opens |minidump_path| and returns true if its upload_consent annotation
+// forbids uploading (e.g. "never" or an unrecognized value). Minidumps without
+// an upload_consent annotation return false so the active session's consent
+// provider decides.
+bool IsMinidumpFileUploadDisallowed(const ::base::FilePath& minidump_path);
 }  // namespace crashreport
 }  // namespace android

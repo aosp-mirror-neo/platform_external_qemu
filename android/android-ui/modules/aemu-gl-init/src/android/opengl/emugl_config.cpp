@@ -1341,6 +1341,17 @@ void emuglConfig_setupEnv(const EmuglConfig* config) {
     } else {
         // Use lavapipe vk icd by default
         system->envSet("ANDROID_EMU_VK_ICD", "lavapipe");
+#if defined(__linux__)
+        // Mesa's X11 WSI defaults to an MIT-SHM pixmap present path for
+        // software drivers, which can hang waiting for a Present completion
+        // on some X servers (b/567077063). Use the non-SHM path instead.
+        // Only applied when DISPLAY is set (X11 session), and never overrides
+        // a user-provided MESA_VK_WSI_DEBUG.
+        if (!system->envGet("DISPLAY").empty() &&
+            system->envGet("MESA_VK_WSI_DEBUG").empty()) {
+            system->envSet("MESA_VK_WSI_DEBUG", "noshm");
+        }
+#endif
     }
 
     // Setup GLES

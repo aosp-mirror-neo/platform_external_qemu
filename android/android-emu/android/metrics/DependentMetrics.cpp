@@ -48,6 +48,7 @@
 #include "android/base/system/System.h"                  // for System, Syst...
 #include "android/cmdline-definitions.h"                 // for AndroidOptions
 #include "android/console.h"                             // for getConsoleAg...
+#include "android/crashreport/CrashReporter.h"           // for sanitizeVulk...
 #include "android/cpu_accelerator.h"                     // for ANDROID_CPU_...
 #include "android/emulation/CpuAccelerator.h"            // for GetCpuInfo
 #include "android/emulation/control/adb/AdbInterface.h"  // for AdbInterface
@@ -1220,7 +1221,9 @@ void android_metrics_fill_vulkan_gpu_info(void* opaque) {
     crashhandler_add_string("vulkan.type", getDeviceTypeString(device_type));
     crashhandler_add_string_format("vulkan.memory", "%" PRIu64 " MiB",
                                    uint64_t(device_memory / (1024 * 1024)));
-    crashhandler_add_string("vulkan.ICD", vk_icd.c_str());
+    const std::string sanitized_vk_icd =
+            android::crashreport::sanitizeVulkanIcdForCrashAnnotation(vk_icd);
+    crashhandler_add_string("vulkan.ICD", sanitized_vk_icd.c_str());
 
 #undef VERSION_MAJOR
 #undef VERSION_MINOR

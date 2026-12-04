@@ -122,6 +122,23 @@ public:
     // to the animation state.
     static void* getAnimationStateEventListener();
 
+    // Get the animation playback info for a named scene (nullptr or "" defaults
+    // to "environment"). Thread-safe. Returns false if |outInfo| is null or
+    // |scene| is unknown.
+    static bool getAnimationInfo(const char* scene,
+                                 VirtualSceneAnimationInfo* outInfo);
+
+    // Atomically update animation playback settings for a named scene (nullptr
+    // or "" defaults to "environment"). Thread-safe. Returns false if |scene|
+    // or |update| values are invalid.
+    static bool updateAnimationInfo(const char* scene,
+                                    const VirtualSceneAnimationUpdate* update);
+
+    // Returns a pointer to EventNotificationSupport<VirtualSceneAnimationInfo>
+    // that fires when animation state, speed, position, scene, or playing
+    // frames update.
+    static void* getAnimationInfoEventListener();
+
     static bool addSceneUser();
     static void removeSceneUser();
 
@@ -138,6 +155,9 @@ public:
 
     // Returns false on error.
     static bool reloadEnvironment(const char* environmentData);
+    static bool reloadEnvironmentWithAnimationState(
+            const char* environmentData,
+            const VirtualSceneAnimationUpdate* initialAnimation);
 
     // Called when the GPS location has changed. If the current scene mode is
     // StreetView, reloads the environment to update the StreetView image.
@@ -178,8 +198,14 @@ private:
     static void updateSceneWorker();
     static void startSceneUpdateThread();
     static void stopSceneUpdateThread();
-    static bool reloadScene(const VerSceneConfig& config);
+    static bool reloadScene(
+            const VerSceneConfig& config,
+            const VirtualSceneAnimationUpdate* initialAnimation = nullptr);
+    static void applyAnimationUpdateLocked(
+            VerSceneHandle scene,
+            const VirtualSceneAnimationUpdate& update);
     static void onSceneControlsChanged(bool enableSceneControls);
+    static VirtualSceneAnimationInfo getAnimationInfoLocked();
 };
 
 // TODO(virtualscene): move into a regular service
