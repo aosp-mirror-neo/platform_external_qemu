@@ -71,6 +71,9 @@ extern ABool  path_exists( const char*  path );
 /* checks that a path points to a regular file */
 extern ABool  path_is_regular( const char*  path );
 
+/* checks that a path points to a regular file that has no content */
+extern ABool path_is_zero_length_file(const char* path);
+
 /* checks that a path points to a directory */
 extern ABool  path_is_dir( const char*  path );
 

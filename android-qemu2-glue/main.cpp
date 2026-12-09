@@ -2294,6 +2294,21 @@ extern "C" int main(int argc, char** argv) {
 
 #endif
 
+    // A kill while creating the AVD's data image leaves an empty file that
+    // stops the guest from booting. Remove it so first-time setup recreates
+    // the image below. Leave -data files alone, matching main-common.c.
+    if (!opts->data && path_is_zero_length_file(hw->disk_dataPartition_path)) {
+        dwarning("userdata partition image %s is empty, creating it again",
+                 hw->disk_dataPartition_path);
+        if (path_delete_file(hw->disk_dataPartition_path) != 0) {
+            android_panic(
+                    "Could not remove %s: %s. Close any program using "
+                    "this file or delete it manually.",
+                    hw->disk_dataPartition_path, strerror(errno));
+            return 1;
+        }
+    }
+
     bool firstTimeSetup =
             (android_op_wipe_data || !path_exists(hw->disk_dataPartition_path));
 
