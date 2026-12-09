@@ -12,8 +12,6 @@
 #include "aemu/base/StringParse.h"
 
 #ifdef _WIN32
-#include "aemu/base/files/PathUtils.h"
-
 #include <algorithm>
 #include <string>
 #include <string_view>
@@ -105,9 +103,11 @@ extern "C" int SscanfWithCLocaleWithArgs(const char* string,
     // dot with the expected decimal separator in |string|.
 
     std::string fixedString;
-    auto fixedStringRef =
-            c_str(fixStringForFloats(string, format, &fixedString));
-    string = fixedStringRef;
+    const std::string_view fixedView =
+            fixStringForFloats(string, format, &fixedString);
+    if (fixedView.data() == fixedString.data()) {
+        string = fixedString.c_str();
+    }
 
 #else  // !_WIN32
 

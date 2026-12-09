@@ -177,7 +177,7 @@ TEST_F(FileMetricsWriterTest, finalizeAbandonedSessionFilesManyFiles) {
     EXPECT_EQ(2 * sessions.size(), files.size());
 
     for (const auto& file : files) {
-        EXPECT_STREQ(c_str(PathUtils::extension(file)), ".trk");
+        EXPECT_STREQ(std::string(PathUtils::extension(file)).c_str(), ".trk");
 
         // make sure all files have a known session ID in the name
         EXPECT_NE(sessions.end(),
@@ -300,7 +300,8 @@ TEST_F(FileMetricsWriterTest, finalizeAbandonedSessionFilesStaleLock) {
 
     auto filesAfter = mSystem.scanDirEntries(spoolDir());
     ASSERT_EQ(1U, filesAfter.size());
-    EXPECT_STREQ(c_str(PathUtils::extension(filesAfter[0])), ".trk");
+    EXPECT_STREQ(std::string(PathUtils::extension(filesAfter[0])).c_str(),
+                 ".trk");
 }
 #endif
 

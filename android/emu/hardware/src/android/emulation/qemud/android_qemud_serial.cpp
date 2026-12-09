@@ -289,7 +289,7 @@ void qemud_serial_send(QemudSerial* s,
     uint8_t frame[FRAME_HEADER_SIZE];
     int avail, len = msglen;
 
-    if (msglen <= 0 || channel < 0)
+    if (msg == NULL || msglen <= 0 || channel < 0)
         return;
 
     D("%s: channel=%2d len=%3d '%s'",

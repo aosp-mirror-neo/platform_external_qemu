@@ -117,13 +117,13 @@ bool GifConverterImpl::initialize(std::string_view inFilename,
 }
 
 bool GifConverterImpl::initInputContext(std::string_view inFilename) {
-    auto inFilenameValidated = android::base::c_str(inFilename);
+    const std::string inFilenameValidated(inFilename);
     int ret;
 
     // open the input video file
     AVFormatContext* ifmt_ctx = nullptr;
-    if ((ret = avformat_open_input(&ifmt_ctx, inFilenameValidated, nullptr,
-                                   nullptr)) < 0) {
+    if ((ret = avformat_open_input(&ifmt_ctx, inFilenameValidated.c_str(),
+                                   nullptr, nullptr)) < 0) {
         LOG(ERROR) << "Cannot open input file: [" << inFilenameValidated << "]";
         return false;
     }
@@ -135,7 +135,7 @@ bool GifConverterImpl::initInputContext(std::string_view inFilename) {
         return false;
     }
 
-    av_dump_format(mInputContext.get(), 0, inFilenameValidated, 0);
+    av_dump_format(mInputContext.get(), 0, inFilenameValidated.c_str(), 0);
 
     // find the video stream, GIF supports only video, no audio
     for (int i = 0; i < mInputContext->nb_streams; i++) {
@@ -166,12 +166,12 @@ bool GifConverterImpl::initInputContext(std::string_view inFilename) {
 
 bool GifConverterImpl::initOutputContext(std::string_view outFilename,
                                          uint32_t bitrate) {
-    auto outFilenameValidated = android::base::c_str(outFilename);
+    const std::string outFilenameValidated(outFilename);
 
     // open the output gif file
     AVFormatContext* ofmt_ctx = nullptr;
     avformat_alloc_output_context2(&ofmt_ctx, nullptr, nullptr,
-                                   outFilenameValidated);
+                                   outFilenameValidated.c_str());
     if (ofmt_ctx == nullptr) {
         LOG(ERROR) << "Could not create output context for ["
                    << outFilenameValidated << "]";
@@ -216,10 +216,10 @@ bool GifConverterImpl::initOutputContext(std::string_view outFilename,
     if (mOutputContext->oformat->flags & AVFMT_GLOBALHEADER)
         enc_ctx->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
 
-    av_dump_format(mOutputContext.get(), 0, outFilenameValidated, 1);
+    av_dump_format(mOutputContext.get(), 0, outFilenameValidated.c_str(), 1);
 
     if (!(mOutputContext->oformat->flags & AVFMT_NOFILE)) {
-        ret = avio_open(&mOutputContext->pb, outFilenameValidated,
+        ret = avio_open(&mOutputContext->pb, outFilenameValidated.c_str(),
                         AVIO_FLAG_WRITE);
         if (ret < 0) {
             LOG(ERROR) << "Could not open output file [" << outFilenameValidated

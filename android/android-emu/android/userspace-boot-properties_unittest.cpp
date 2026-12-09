@@ -329,4 +329,36 @@ TEST(getUserspaceBootProperties, LogcatDefaultsSilentUnlessOutputRequested) {
     }
 }
 
+TEST(isAndroidSerialNo, AcceptsValidCddSerialNumbers) {
+    EXPECT_TRUE(isAndroidSerialNo("MUSE-US-5554"));
+    EXPECT_TRUE(isAndroidSerialNo("EMULATOR37X3X10"));
+    EXPECT_TRUE(isAndroidSerialNo("0123456789abcdefABCDEF"));
+    EXPECT_TRUE(isAndroidSerialNo("device_01.test,2-a"));
+    EXPECT_TRUE(isAndroidSerialNo("._,-"));
+    EXPECT_TRUE(isAndroidSerialNo("a"));
+}
+
+TEST(isAndroidSerialNo, RejectsNullEmptyAndDisallowedCharacters) {
+    EXPECT_FALSE(isAndroidSerialNo(nullptr));
+    EXPECT_FALSE(isAndroidSerialNo(""));
+    EXPECT_FALSE(isAndroidSerialNo("MUSE US 5554"));
+    EXPECT_FALSE(isAndroidSerialNo("serial\n"));
+
+    // Characters between ',' (0x2C) and '_' (0x5F) that are not in
+    // [a-zA-Z0-9._,-] must be rejected.
+    EXPECT_FALSE(isAndroidSerialNo("serial/1"));
+    EXPECT_FALSE(isAndroidSerialNo("serial:5554"));
+    EXPECT_FALSE(isAndroidSerialNo("serial;1"));
+    EXPECT_FALSE(isAndroidSerialNo("serial=1"));
+    EXPECT_FALSE(isAndroidSerialNo("serial?1"));
+    EXPECT_FALSE(isAndroidSerialNo("serial@1"));
+    EXPECT_FALSE(isAndroidSerialNo("serial[1]"));
+    EXPECT_FALSE(isAndroidSerialNo("serial\\1"));
+    EXPECT_FALSE(isAndroidSerialNo("serial^1"));
+
+    EXPECT_FALSE(isAndroidSerialNo("serial+1"));
+    EXPECT_FALSE(isAndroidSerialNo("serial$1"));
+    EXPECT_FALSE(isAndroidSerialNo("serial\x80"));
+}
+
 }  // namespace android

@@ -115,6 +115,7 @@ extern "C" {
 #include "android-qemu2-glue/emulation/virtio-input-multi-touch.h"
 #include "android-qemu2-glue/emulation/virtio-input-rotary.h"
 #include "android-qemu2-glue/proxy/slirp_proxy.h"
+#include "android-qemu2-glue/utils/uwb_device.h"
 #include "android/gps/PassiveGpsUpdater.h"
 #include "android/ui-emu-agent.h"
 
@@ -137,7 +138,6 @@ extern "C" {
 #include <unistd.h>
 #endif
 #include <algorithm>
-#include <regex>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -208,6 +208,7 @@ const int kMaxTargetQemuParams = 16;
  * the last one is mounted to /dev/block/vda. the 2nd last to /dev/block/vdb.
  * So far, we have 6(kMaxPartitions) types defined for system, cache, userdata
  * and sdcard images.
+ * |legacyImagePartitionTypes| defines the pre-API 30 partition order.
  * |qemuExtraArgs| are the qemu parameters specific to the target platform.
  * this is a NULL-terminated list of string pointers of at most
  * kMaxTargetQemuParams(16).
@@ -220,6 +221,7 @@ struct TargetInfo {
     const char* storageDeviceType;
     const char* networkDeviceType;
     const ImageType imagePartitionTypes[kMaxPartitions];
+    const ImageType legacyImagePartitionTypes[kMaxPartitions];
     const char* qemuExtraArgs[kMaxTargetQemuParams];
 };
 
@@ -240,6 +242,8 @@ const TargetInfo kTarget = {
         "ttyAMA",
         "virtio-blk-device",
         "virtio-net-device",
+        {IMAGE_TYPE_SD_CARD, IMAGE_TYPE_ENCRYPTION_KEY, IMAGE_TYPE_SYSTEM,
+         IMAGE_TYPE_USER_DATA, IMAGE_TYPE_VENDOR, IMAGE_TYPE_CACHE},
         {IMAGE_TYPE_SD_CARD, IMAGE_TYPE_VENDOR, IMAGE_TYPE_ENCRYPTION_KEY,
          IMAGE_TYPE_USER_DATA, IMAGE_TYPE_CACHE, IMAGE_TYPE_SYSTEM},
         {NULL},
@@ -250,6 +254,8 @@ const TargetInfo kTarget = {
         "ttyAMA",
         "virtio-blk-device",
         "virtio-net-device",
+        {IMAGE_TYPE_SD_CARD, IMAGE_TYPE_ENCRYPTION_KEY, IMAGE_TYPE_SYSTEM,
+         IMAGE_TYPE_USER_DATA, IMAGE_TYPE_VENDOR, IMAGE_TYPE_CACHE},
         {IMAGE_TYPE_SD_CARD, IMAGE_TYPE_VENDOR, IMAGE_TYPE_ENCRYPTION_KEY,
          IMAGE_TYPE_USER_DATA, IMAGE_TYPE_CACHE, IMAGE_TYPE_SYSTEM},
         {NULL},
@@ -262,6 +268,8 @@ const TargetInfo kTarget = {
         "virtio-net-pci",
         {IMAGE_TYPE_SYSTEM, IMAGE_TYPE_CACHE, IMAGE_TYPE_USER_DATA,
          IMAGE_TYPE_ENCRYPTION_KEY, IMAGE_TYPE_VENDOR, IMAGE_TYPE_SD_CARD},
+        {IMAGE_TYPE_SYSTEM, IMAGE_TYPE_CACHE, IMAGE_TYPE_USER_DATA,
+         IMAGE_TYPE_ENCRYPTION_KEY, IMAGE_TYPE_VENDOR, IMAGE_TYPE_SD_CARD},
         {"-vga", "none", NULL},
 #elif defined(TARGET_I386)  // Both i386 and x86_64 targets define this macro
         "x86",
@@ -270,6 +278,8 @@ const TargetInfo kTarget = {
         "ttyS",
         "virtio-blk-pci",
         "virtio-net-pci",
+        {IMAGE_TYPE_SYSTEM, IMAGE_TYPE_CACHE, IMAGE_TYPE_USER_DATA,
+         IMAGE_TYPE_ENCRYPTION_KEY, IMAGE_TYPE_VENDOR, IMAGE_TYPE_SD_CARD},
         {IMAGE_TYPE_SYSTEM, IMAGE_TYPE_CACHE, IMAGE_TYPE_USER_DATA,
          IMAGE_TYPE_ENCRYPTION_KEY, IMAGE_TYPE_VENDOR, IMAGE_TYPE_SD_CARD},
         {"-vga", "none", NULL},
@@ -639,7 +649,10 @@ private:
 
     android::ParameterList create() {
         android::ParameterList args;
-        for (auto type : kTarget.imagePartitionTypes) {
+        const auto& partitionTypes = avdInfo_getApiLevel(m_avd) < 30
+                                             ? kTarget.legacyImagePartitionTypes
+                                             : kTarget.imagePartitionTypes;
+        for (auto type : partitionTypes) {
             bool writable =
                     (type == IMAGE_TYPE_SYSTEM || type == IMAGE_TYPE_VENDOR)
                             ? android_op_writable_system
@@ -759,6 +772,18 @@ private:
                     deviceParam = StringFormat("%s,drive=sdcard",
                                                kTarget.storageDeviceType);
                 } else {
+#if defined(TARGET_ARM64) || defined(TARGET_ARM)
+                    if (apiLevel >= 30) {
+                        qCow2Format = false;
+                        driveParam += StringFormat(
+                                "index=%d,id=sdcard,driver=null-co,"
+                                "read-zeroes=on,read-only",
+                                m_driveIndex++);
+                        deviceParam = StringFormat("%s,drive=sdcard",
+                                                   kTarget.storageDeviceType);
+                        break;
+                    }
+#endif
                     /* no sdcard is defined */
                     return {};
                 }
@@ -890,19 +915,6 @@ static void enableSignalTermination() {
 static bool isCrostini() {
     struct stat buf;
     return is_linux && stat("/dev/.cros_milestone", &buf) == 0;
-}
-
-static bool isAndroidSerialNo(const char* serialno) {
-    static constexpr char kPattern[] = "^[a-zA-Z0-9._-,]+$";
-    std::regex regex(kPattern);
-    if (serialno && std::regex_match(serialno, regex)) {
-        return true;
-    } else {
-        D("Invalid serialno %s. The value of this field MUST be encodable as "
-          "7-bit ASCII and match the regular expression \"%s\"\n",
-          serialno, kPattern);
-        return false;
-    }
 }
 
 }  // namespace
@@ -3012,7 +3024,7 @@ extern "C" int main(int argc, char** argv) {
             dprint("Uwb requested by %s",
                    feature_is_enabled(kFeature_Uwb) ? "user" : "guest");
             args.add2("-chardev", "netsim,id=uwb");
-            if (uwb_dev && std::string_view(uwb_dev.get()) == "/dev/uwb0") {
+            if (android::qemu2::UseUwbVirtserialport(*avd)) {
                 args.add2("-device", "virtserialport,chardev=uwb,name=uwb");
             } else {
                 args.add2("-device", "virtconsole,chardev=uwb,name=uwb");

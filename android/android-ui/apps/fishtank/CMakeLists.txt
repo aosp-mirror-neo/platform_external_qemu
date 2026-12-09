@@ -375,6 +375,8 @@ android_add_test(
   TARGET fishtank_unittests
   SRC grpc/FishtankGrpcServer_unittest.cpp
       grpc/FishtankGrpcServer.cpp
+      agents/location_agent_unittest.cpp
+      agents/location_agent.cpp
       agents/sensors_agent_unittest.cpp
       agents/sensors_agent.cpp
       agents/multi_display_agent_unittest.cpp

@@ -485,7 +485,7 @@ std::optional<ImageData> loadImageFromFile(const std::string& filename) {
         return loadJPEGImage(filename);
     } else {
         derror("Unsupported file format %s",
-               android::base::c_str(extension).get());
+               std::string(extension).c_str());
         return std::nullopt;
     }
 }

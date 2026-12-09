@@ -18,4 +18,9 @@
 const QCarDataAgent sFishtankQCarDataAgent = {
         .setCarCallback = [](car_callback_t cb, void* opaque) { NOT_IMPLEMENTED("QCarDataAgent.setCarCallback(cb: %p, opaque: %p)", cb, opaque); },
         .sendCarData = [](const char* data, int size) { NOT_IMPLEMENTED("QCarDataAgent.sendCarData(data: %s, size: %d)", data, size); },
+        .unregisterCarCallback = [](car_callback_t cb, void* opaque) { NOT_IMPLEMENTED("QCarDataAgent.unregisterCarCallback(cb: %p, opaque: %p)", cb, opaque); },
+        .registerCarConnectionCallback = [](car_connection_callback_t cb, void* opaque) { NOT_IMPLEMENTED("QCarDataAgent.registerCarConnectionCallback(cb: %p, opaque: %p)", cb, opaque); },
+        .unregisterCarConnectionCallback = [](car_connection_callback_t cb, void* opaque) { NOT_IMPLEMENTED("QCarDataAgent.unregisterCarConnectionCallback(cb: %p, opaque: %p)", cb, opaque); },
+        .registerCarSendCallback = [](car_callback_t cb, void* opaque) { NOT_IMPLEMENTED("QCarDataAgent.registerCarSendCallback(cb: %p, opaque: %p)", cb, opaque); },
+        .unregisterCarSendCallback = [](car_callback_t cb, void* opaque) { NOT_IMPLEMENTED("QCarDataAgent.unregisterCarSendCallback(cb: %p, opaque: %p)", cb, opaque); },
 };

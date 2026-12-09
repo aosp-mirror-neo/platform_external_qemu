@@ -18,6 +18,7 @@
 
 #include <errno.h>
 #include <gtest/gtest.h>
+#include <signal.h>
 #include <sys/socket.h>
 
 #include <algorithm>
@@ -34,6 +35,7 @@
 
 namespace {
 std::function<size_t(uint64_t, const void*, size_t)> gHostToGuestSendCallback;
+std::function<bool(uint64_t)> gHostToGuestCloseCallback;
 }  // namespace
 
 size_t virtio_vsock_host_to_guest_send(uint64_t handle,
@@ -43,6 +45,13 @@ size_t virtio_vsock_host_to_guest_send(uint64_t handle,
         return gHostToGuestSendCallback(handle, data, size);
     }
     return size;
+}
+
+bool virtio_vsock_host_to_guest_close(uint64_t handle) {
+    if (gHostToGuestCloseCallback) {
+        return gHostToGuestCloseCallback(handle);
+    }
+    return true;
 }
 
 bool android_unix_pipe_check_path(const char* /*path*/) {
@@ -66,10 +75,16 @@ std::vector<uint8_t> makePattern(size_t size, uint8_t seed = 0) {
     return data;
 }
 
+struct ScopedSigPipeIgnore {
+    void (*prev)(int) = signal(SIGPIPE, SIG_IGN);
+    ~ScopedSigPipeIgnore() { signal(SIGPIPE, prev); }
+};
+
 class VirtioVsockTransportTest : public ::testing::Test {
 protected:
     void SetUp() override {
         gHostToGuestSendCallback = nullptr;
+        gHostToGuestCloseCallback = nullptr;
         mLooper = android::base::ThreadLooper::get();
         ASSERT_NE(nullptr, mLooper);
         virtio_vsock_new_transport_init();
@@ -92,6 +107,7 @@ protected:
         mTransport.reset();
         mPeerSocket.reset(-1);
         gHostToGuestSendCallback = nullptr;
+        gHostToGuestCloseCallback = nullptr;
     }
 
     void setSocketBufferSize(int bufSize) {
@@ -269,16 +285,183 @@ TEST_F(VirtioVsockTransportTest, WritePartialAndBackpressureResumesWithoutDataLo
     EXPECT_EQ(expected, received);
 }
 
-TEST_F(VirtioVsockTransportTest, PeerCloseMarksTransportClosedAndRejectsFurtherWrites) {
+TEST_F(VirtioVsockTransportTest, PeerCloseMarksTransportClosedAndNotifiesGuest) {
+    size_t closeCallCount = 0;
+    gHostToGuestCloseCallback = [&](uint64_t key) -> bool {
+        EXPECT_EQ(kTestStreamKey, key);
+        ++closeCallCount;
+        return true;
+    };
     mTransport = vsock_create_unix_transport_from_fd(kTestStreamKey, mTransportFd);
 
     // Close the peer socket to trigger EOF (socket_recv == 0) on LOOP_IO_READ.
     mPeerSocket.reset(-1);
     runOneLooperIteration();
 
+    EXPECT_EQ(1u, closeCallCount);
+
     const uint8_t byte = 0xAA;
     std::shared_ptr<IVsockNewTransport> nextStage;
     EXPECT_EQ(-1, mTransport->writeGuestToHost(&byte, sizeof(byte), &nextStage));
+}
+
+TEST_F(VirtioVsockTransportTest, PeerCloseDeliversPendingDataBeforeClosingAndDestroysSafely) {
+    std::vector<uint8_t> received;
+    bool closedAfterData = false;
+    size_t closeCallCount = 0;
+
+    gHostToGuestSendCallback =
+            [&](uint64_t key, const void* data, size_t size) -> size_t {
+        EXPECT_EQ(kTestStreamKey, key);
+        EXPECT_EQ(0u, closeCallCount);
+        const auto* bytes = static_cast<const uint8_t*>(data);
+        received.insert(received.end(), bytes, bytes + size);
+        return received.size();
+    };
+    gHostToGuestCloseCallback = [&](uint64_t key) -> bool {
+        EXPECT_EQ(kTestStreamKey, key);
+        ++closeCallCount;
+        closedAfterData = !received.empty();
+        // Simulate VirtIOVSockDev::hostToGuestClose dropping its shared_ptr
+        // while ioFuncStatic holds its stack pin.
+        mTransport.reset();
+        return true;
+    };
+
+    mTransport = vsock_create_unix_transport_from_fd(kTestStreamKey, mTransportFd);
+    std::weak_ptr<IVsockNewTransport> weakTransport = mTransport;
+
+    const std::vector<uint8_t> payload = makePattern(1024, 55);
+    ASSERT_EQ(static_cast<int>(payload.size()),
+              socket_send(mPeerSocket.get(), payload.data(), payload.size()));
+    mPeerSocket.reset(-1);
+
+    runOneLooperIteration();
+
+    EXPECT_EQ(payload, received);
+    EXPECT_EQ(1u, closeCallCount);
+    EXPECT_TRUE(closedAfterData);
+    EXPECT_TRUE(weakTransport.expired());
+}
+
+#ifdef __linux__
+// On macOS, shutdown(SHUT_RD) on an AF_UNIX socket drops writes silently
+// instead of returning EPIPE (which only follows a full peer close).
+TEST_F(VirtioVsockTransportTest, WriteErrorNotifiesGuestAndMarksTransportClosed) {
+    ScopedSigPipeIgnore sigPipeGuard;
+    size_t closeCallCount = 0;
+    gHostToGuestCloseCallback = [&](uint64_t key) -> bool {
+        EXPECT_EQ(kTestStreamKey, key);
+        ++closeCallCount;
+        return true;
+    };
+    mTransport = vsock_create_unix_transport_from_fd(kTestStreamKey, mTransportFd);
+
+    // Shut down only the peer's read half so LOOP_IO_READ does not see EOF,
+    // forcing socket_send() on LOOP_IO_WRITE to fail with EPIPE.
+    ASSERT_EQ(0, shutdown(mPeerSocket.get(), SHUT_RD));
+
+    const std::vector<uint8_t> payload = makePattern(64, 77);
+    std::shared_ptr<IVsockNewTransport> nextStage;
+    ASSERT_EQ(static_cast<int>(payload.size()),
+              mTransport->writeGuestToHost(payload.data(), payload.size(), &nextStage));
+
+    runOneLooperIteration();
+
+    EXPECT_EQ(1u, closeCallCount);
+    EXPECT_EQ(-1, mTransport->writeGuestToHost(payload.data(), payload.size(), &nextStage));
+}
+
+TEST_F(VirtioVsockTransportTest,
+       WriteErrorAfterReadShutdownUnderBackpressureDrainsAndCloses) {
+    ScopedSigPipeIgnore sigPipeGuard;
+    std::vector<uint8_t> received;
+    size_t closeCallCount = 0;
+
+    gHostToGuestSendCallback =
+            [&](uint64_t key, const void* data, size_t size) -> size_t {
+        EXPECT_EQ(kTestStreamKey, key);
+        const auto* bytes = static_cast<const uint8_t*>(data);
+        received.insert(received.end(), bytes, bytes + size);
+        // Keep reporting kLargeBuffer across iterations so the final unread
+        // chunk returns ReadStatus::Backpressured with 0 bytes left on fd.
+        return kLargeBuffer;
+    };
+    gHostToGuestCloseCallback = [&](uint64_t key) -> bool {
+        EXPECT_EQ(kTestStreamKey, key);
+        ++closeCallCount;
+        mTransport.reset();
+        return true;
+    };
+
+    mTransport = vsock_create_unix_transport_from_fd(kTestStreamKey, mTransportFd);
+
+    const std::vector<uint8_t> peerPayload = makePattern(2 * kChunkSize, 66);
+    ASSERT_EQ(static_cast<int>(peerPayload.size()),
+              socket_send(mPeerSocket.get(), peerPayload.data(), peerPayload.size()));
+    ASSERT_EQ(0, shutdown(mPeerSocket.get(), SHUT_RD));
+
+    const std::vector<uint8_t> guestPayload = makePattern(64, 55);
+    std::shared_ptr<IVsockNewTransport> nextStage;
+    ASSERT_EQ(static_cast<int>(guestPayload.size()),
+              mTransport->writeGuestToHost(guestPayload.data(), guestPayload.size(), &nextStage));
+
+    runOneLooperIteration();
+    EXPECT_EQ(0u, closeCallCount);
+    EXPECT_EQ(kChunkSize, received.size());
+
+    runOneLooperIteration();
+
+    EXPECT_EQ(peerPayload, received);
+    EXPECT_EQ(1u, closeCallCount);
+}
+#endif  // __linux__
+
+TEST_F(VirtioVsockTransportTest, WriteErrorUnderReadBackpressurePreservesUnreadPeerData) {
+    ScopedSigPipeIgnore sigPipeGuard;
+    std::vector<uint8_t> received;
+    bool simulateBackpressure = true;
+    size_t closeCallCount = 0;
+
+    gHostToGuestSendCallback =
+            [&](uint64_t key, const void* data, size_t size) -> size_t {
+        EXPECT_EQ(kTestStreamKey, key);
+        const auto* bytes = static_cast<const uint8_t*>(data);
+        received.insert(received.end(), bytes, bytes + size);
+        return simulateBackpressure ? kLargeBuffer : received.size();
+    };
+    gHostToGuestCloseCallback = [&](uint64_t key) -> bool {
+        EXPECT_EQ(kTestStreamKey, key);
+        ++closeCallCount;
+        mTransport.reset();
+        return true;
+    };
+
+    mTransport = vsock_create_unix_transport_from_fd(kTestStreamKey, mTransportFd);
+
+    const std::vector<uint8_t> peerPayload = makePattern(2 * kChunkSize, 88);
+    ASSERT_EQ(static_cast<int>(peerPayload.size()),
+              socket_send(mPeerSocket.get(), peerPayload.data(), peerPayload.size()));
+    mPeerSocket.reset(-1);
+
+    const std::vector<uint8_t> guestPayload = makePattern(64, 99);
+    std::shared_ptr<IVsockNewTransport> nextStage;
+    ASSERT_EQ(static_cast<int>(guestPayload.size()),
+              mTransport->writeGuestToHost(guestPayload.data(), guestPayload.size(), &nextStage));
+
+    runOneLooperIteration();
+    EXPECT_EQ(0u, closeCallCount);
+
+    // Late guest writes while unread host-to-guest bytes are still draining
+    // must be dropped without aborting the stream.
+    EXPECT_EQ(static_cast<int>(guestPayload.size()),
+              mTransport->writeGuestToHost(guestPayload.data(), guestPayload.size(), &nextStage));
+
+    simulateBackpressure = false;
+    runOneLooperIteration();
+
+    EXPECT_EQ(peerPayload, received);
+    EXPECT_EQ(1u, closeCallCount);
 }
 
 }  // namespace

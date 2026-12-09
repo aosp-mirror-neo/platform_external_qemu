@@ -219,6 +219,12 @@ public:
 
         android::base::ThreadLooper::runOnMainLooperAndWaitForCompletion(
                 [agent, request]() {
+                    // Apply the signal first so the fix sent below honors it.
+                    if (request.has_signal_enabled() &&
+                        agent->gpsSetGpsSignal) {
+                        agent->gpsSetGpsSignal(request.signal_enabled());
+                    }
+
                     struct timeval tVal;
                     memset(&tVal, 0, sizeof(tVal));
                     auto now = std::chrono::system_clock::now();
@@ -264,6 +270,9 @@ public:
                     reply->set_bearing(heading);
                     reply->set_altitude(elevation);
                     reply->set_satellites(count);
+                    if (agent->gpsGetGpsSignal) {
+                        reply->set_signal_enabled(agent->gpsGetGpsSignal());
+                    }
                 });
 
         return Status::OK;

@@ -92,8 +92,13 @@ void _qemud_pipe_send(QemudClient* client, const uint8_t* msg, int msglen) {
     int avail, len = msglen;
     int framing = client->framing;
 
-    if (msglen <= 0)
+    if (msg == NULL || msglen <= 0)
         return;
+
+    if (client->ProtocolSelector.Pipe.qemud_pipe != NULL &&
+        client->ProtocolSelector.Pipe.qemud_pipe->host_closed) {
+        return;
+    }
 
     D("%s: len=%3d '%s'",
       __FUNCTION__, msglen, quote_bytes((const char*) msg, msglen));
@@ -129,7 +134,9 @@ void _qemud_pipe_send(QemudClient* client, const uint8_t* msg, int msglen) {
         TRACE("%s: '%.*s'", __func__, avail, msg);
 
         _qemud_pipe_append_msg(client, pipe_msg);
-        if (client->ProtocolSelector.Pipe.qemud_pipe) {
+        if (client->ProtocolSelector.Pipe.qemud_pipe &&
+            !client->ProtocolSelector.Pipe.qemud_pipe->host_closed &&
+            client->ProtocolSelector.Pipe.qemud_pipe->hwpipe != NULL) {
             android_pipe_host_signal_wake(
                     client->ProtocolSelector.Pipe.qemud_pipe->hwpipe,
                     PIPE_WAKE_READ);
@@ -143,7 +150,8 @@ void qemud_client_send(QemudClient* client, const uint8_t* msg, int msglen) {
     // Lock ordering: VmLock (BQL) must be held before accessing QemudClient
     // or acquiring g_qemud_client_global_lock in _qemud_pipe_append_msg().
     android::RecursiveScopedVmLock vmlock;
-    if (!client || !sAllocatedClients->get(client) || client->closing) {
+    if (!qemud_client_is_allocated(client) || client->closing || msg == NULL ||
+        msglen <= 0) {
         return;
     }
     if (qemud_is_pipe_client(client)) {
@@ -164,6 +172,24 @@ void qemud_client_set_framing(QemudClient* client, int framing) {
         }
     }
     client->framing = !!framing;
+}
+
+void qemud_client_set_ready_callback(QemudClient* client,
+                                     QemudClientReady clie_ready) {
+    if (client != NULL) {
+        client->clie_ready = clie_ready;
+    }
+}
+
+bool qemud_client_is_allocated(const QemudClient* c) {
+    return c != NULL && static_cast<bool>(sAllocatedClients->get(
+                                const_cast<QemudClient*>(c)));
+}
+
+void qemud_client_notify_ready(QemudClient* c) {
+    if (qemud_client_is_allocated(c) && !c->closing && c->clie_ready != NULL) {
+        c->clie_ready(c->clie_opaque);
+    }
 }
 
 /* this can be used by a service implementation to close a
@@ -288,10 +314,12 @@ void qemud_client_recv(void* opaque, uint8_t* msg, int msglen) {
         AFREE(data);
 
         /* It's possible |clie_recv| resulted in a disconnect and free. Check
-         * before resetting |c->payload|. */
-        if (sAllocatedClients->get(c)) {
+         * before resetting |c->payload| or continuing the loop. */
+        if (qemud_client_is_allocated(c)) {
             /* Reset the payload buffer as well. */
             qemud_sink_reset(c->payload, 0, 0);
+        } else {
+            break;
         }
     }
 }
@@ -335,12 +363,8 @@ void _qemud_client_free(QemudClient* c) {
 void qemud_client_disconnect(void* opaque, int guest_close) {
     QemudClient* c = static_cast<QemudClient*>(opaque);
 
-    if (c->closing) {  /* recursive call, exit immediately */
-        return;
-    }
-
-    if (qemud_is_pipe_client(c) && !guest_close) {
-        android_pipe_host_close(c->ProtocolSelector.Pipe.qemud_pipe->hwpipe);
+    if (!qemud_client_is_allocated(c) || c->closing) {
+        /* already freed or recursive call, exit immediately */
         return;
     }
 
@@ -349,11 +373,35 @@ void qemud_client_disconnect(void* opaque, int guest_close) {
     /* remove from current list */
     qemud_client_remove(c);
 
+    /* remove from service list before invoking backend or client close
+     * callbacks so num_clients and service broadcasts immediately reflect
+     * the disconnect. */
+    if (c->service) {
+        qemud_service_remove_client(c->service, c);
+        c->service = NULL;
+    }
+
     if (qemud_is_pipe_client(c)) {
-        /* We must NULL the client reference in the QemuPipe for this connection,
-         * so if a sudden receive request comes after client has been closed, we
-         * don't blow up. */
-        c->ProtocolSelector.Pipe.qemud_pipe->client = NULL;
+        /* Detach the pipe before notifying the backend or clie_close so neither
+         * a synchronous nor a deferred _qemudPipe_closeFromGuest() touches
+         * freed client state or retains a dangling hwpipe pointer (e.g. when
+         * VirtioVsockPipe destroys VSockStream without invoking
+         * closeFromGuest).
+         */
+        QemudPipe* pipe = c->ProtocolSelector.Pipe.qemud_pipe;
+        if (pipe != NULL) {
+            qemud_pipe_cancel_pending_ready(pipe);
+            pipe->client = NULL;
+            c->ProtocolSelector.Pipe.qemud_pipe = NULL;
+            void* hwpipe = pipe->hwpipe;
+            pipe->hwpipe = NULL;
+            if (!guest_close && !pipe->host_closed) {
+                pipe->host_closed = 1;
+                if (hwpipe != NULL) {
+                    android_pipe_host_close(hwpipe);
+                }
+            }
+        }
     } else if (c->ProtocolSelector.Serial.channel > 0) {
         /* send a disconnect command to the daemon */
         char tmp[128], * p = tmp, * end = p + sizeof(tmp);
@@ -367,13 +415,8 @@ void qemud_client_disconnect(void* opaque, int guest_close) {
         c->clie_close(c->clie_opaque);
         c->clie_close = NULL;
     }
+    c->clie_ready = NULL;
     c->clie_recv = NULL;
-
-    /* remove from service list, if any */
-    if (c->service) {
-        qemud_service_remove_client(c->service, c);
-        c->service = NULL;
-    }
 
     _qemud_client_free(c);
 }
@@ -407,6 +450,7 @@ QemudClient* qemud_client_alloc(int channel_id,
     }
     c->param = client_param ? ASTRDUP(client_param) : NULL;
     c->clie_opaque = clie_opaque;
+    c->clie_ready = NULL;
     c->clie_recv = clie_recv;
     c->clie_close = clie_close;
     c->clie_save = clie_save;
@@ -472,9 +516,9 @@ int qemud_serial_client_load(Stream* f,
 
     int channel = stream_get_be32(f);
 
-    if (channel == 0) {
-        D("%s: illegal snapshot: client for control channel must no be saved\n",
-          __FUNCTION__);
+    if (channel <= 0) {
+        D("%s: illegal snapshot: invalid serial channel %d\n",
+          __FUNCTION__, channel);
         return -EIO;
     }
 
@@ -483,10 +527,27 @@ int qemud_serial_client_load(Stream* f,
     if (c == NULL)
         return -EIO;
 
+    auto abort_serial_load = [c](int err) {
+        if (!qemud_client_is_allocated(c)) {
+            return err;
+        }
+        if (!qemud_is_pipe_client(c)) {
+            c->ProtocolSelector.Serial.channel = -1;
+        }
+        qemud_client_disconnect(c, 0);
+        return err;
+    };
+
     /* load client-specific state */
     int ret;
-    if (c->clie_load) if ((ret = c->clie_load(f, c, c->clie_opaque)))
-        return ret;  /* load failure */
+    if (c->clie_load) {
+        if ((ret = c->clie_load(f, c, c->clie_opaque))) {
+            return abort_serial_load(ret); /* load failure */
+        }
+        if (!qemud_client_is_allocated(c) || c->closing) {
+            return abort_serial_load(-EIO);
+        }
+    }
 
     /* load framing configuration */
     c->framing = stream_get_be32(f);
@@ -498,18 +559,18 @@ int qemud_serial_client_load(Stream* f,
         if (header_size > FRAME_HEADER_SIZE) {
             D("%s: load failed: payload buffer requires %u bytes, %d available\n",
               __FUNCTION__, header_size, FRAME_HEADER_SIZE);
-            return -EIO;
+            return abort_serial_load(-EIO);
         }
         int ret;
         if ((ret = stream_read(f, c->header0, header_size)) != (int)header_size) {
             D("%s: frame header buffer load failed: expected %u bytes, got %d\n",
               __FUNCTION__, header_size, ret);
-            return -EIO;
+            return abort_serial_load(-EIO);
         }
 
         /* payload sink */
         if ((ret = qemud_sink_load(f, c->payload)))
-            return ret;
+            return abort_serial_load(ret);
 
         /* replace payload buffer by saved data */
         if (c->payload->buff) {
@@ -524,7 +585,9 @@ int qemud_serial_client_load(Stream* f,
             D("%s: frame payload buffer load failed: expected %d bytes, got %d\n",
               __FUNCTION__, c->payload->size, ret);
             AFREE(c->payload->buff);
-            return -EIO;
+            qemud_sink_reset(c->payload, 0, NULL);
+            c->need_header = 1;
+            return abort_serial_load(-EIO);
         }
     }
 

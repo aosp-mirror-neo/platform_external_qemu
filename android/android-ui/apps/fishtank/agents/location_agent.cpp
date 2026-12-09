@@ -14,11 +14,24 @@
 #include "fishtank_agents.h"
 
 #include <cstddef>
+
 #include "android/console.h"
 #include "android/emulation/control/location_agent.h"
+#include "emulator_controller.pb.h"
 #include "host-common/hw-config.h"
 
 static android::emulation::control::GpsState gGpsState;
+
+namespace {
+
+bool isControlClientReady(
+        const std::shared_ptr<
+                android::emulation::control::EmulatorControlClient>& client) {
+    return client != nullptr && client->client() != nullptr &&
+           client->service() != nullptr;
+}
+
+}  // namespace
 
 const QAndroidLocationAgent sFishtankQAndroidLocationAgent = {
         .gpsIsSupported = []() -> bool {
@@ -108,15 +121,78 @@ const QAndroidLocationAgent sFishtankQAndroidLocationAgent = {
                 },
         .gpsGetGpsSignal =
                 []() {
-                    NOT_IMPLEMENTED("QAndroidLocationAgent.gpsGetGpsSignal");
-                    return false;
+                    auto client = getGlobalControlClient();
+                    if (!isControlClientReady(client)) {
+                        dwarning(
+                                "FishtankAgents (Location): Failed to query "
+                                "GPS signal state because the global gRPC "
+                                "control client is not initialized; defaulting "
+                                "signal to enabled. Wait for the emulator gRPC "
+                                "connection to finish starting.");
+                        return true;
+                    }
+                    auto gps = client->getGps();
+                    if (!gps.ok()) {
+                        dwarning(
+                                "FishtankAgents (Location): Failed to query "
+                                "GPS signal state via getGps (%s); defaulting "
+                                "signal to enabled. Verify that the emulator "
+                                "gRPC server is reachable.",
+                                gps.status().ToString().c_str());
+                        return true;
+                    }
+                    // Emulators that cannot toggle the signal always have one.
+                    return !gps->has_signal_enabled() || gps->signal_enabled();
                 },
         .gpsSetGpsSignal =
                 [](bool has_signal) {
-                    NOT_IMPLEMENTED(
-                            "QAndroidLocationAgent.gpsSetGpsSignal(has_"
-                            "signal: "
-                            "%d)",
-                            has_signal);
+                    const char* target_state =
+                            has_signal ? "enabled" : "disabled";
+                    auto client = getGlobalControlClient();
+                    if (!isControlClientReady(client)) {
+                        derror("FishtankAgents (Location): Failed to set GPS "
+                               "signal to %s because the global gRPC control "
+                               "client is not initialized. Retry after the "
+                               "emulator gRPC connection is established.",
+                               target_state);
+                        return;
+                    }
+                    // Resend the current fix synchronously so only the signal
+                    // changes and immediate reads see the updated state.
+                    auto gps = client->getGps();
+                    if (!gps.ok()) {
+                        derror("FishtankAgents (Location): Failed to read "
+                               "current GPS fix via getGps before setting GPS "
+                               "signal to %s (%s). Verify that the emulator "
+                               "gRPC server is reachable.",
+                               target_state, gps.status().ToString().c_str());
+                        return;
+                    }
+                    if (!gps->has_signal_enabled()) {
+                        dwarning(
+                                "FishtankAgents (Location): Cannot set GPS "
+                                "signal to %s because the connected emulator "
+                                "does not support toggling the GPS signal "
+                                "(getGps returned no signal_enabled). Use an "
+                                "emulator build that includes the GPS signal "
+                                "switch.",
+                                target_state);
+                        return;
+                    }
+                    gps->set_signal_enabled(has_signal);
+                    auto context = client->client()->newContext();
+                    google::protobuf::Empty reply;
+                    const auto status = client->service()->setGps(context.get(),
+                                                                  *gps, &reply);
+                    if (!status.ok()) {
+                        derror("FishtankAgents (Location): Failed to set GPS "
+                               "signal to %s via setGps (%s). Verify "
+                               "that the emulator gRPC server is reachable.",
+                               target_state,
+                               android::emulation::control::
+                                       ConvertGrpcStatusToAbseilStatus(status)
+                                               .ToString()
+                                               .c_str());
+                    }
                 },
 };

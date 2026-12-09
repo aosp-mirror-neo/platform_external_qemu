@@ -42,9 +42,9 @@
 
 #include <cassert>
 #include <fstream>
+#include <string>
 #include <string_view>
 
-using android::base::c_str;
 using android::base::Stopwatch;
 using android::base::System;
 using android::metrics::MetricsReporter;
@@ -158,7 +158,8 @@ void Quickboot::reportSuccessfulLoad(std::string_view name,
     auto& loader = Snapshotter::get().loader();
     loader.reportSuccessful();
     const auto durationMs = mLoadTimeMs - startTimeMs;
-    auto stats = Snapshotter::get().getLoadStats(c_str(name), durationMs);
+    auto stats =
+            Snapshotter::get().getLoadStats(std::string(name).c_str(), durationMs);
 
     MetricsReporter::get().report([stats,
                                    vulkanUsed](proto::AndroidStudioEvent* event) {
@@ -196,7 +197,8 @@ void Quickboot::reportSuccessfulSave(std::string_view name,
                                      System::WallDuration sessionUptimeMs,
                                      bool vulkanUsed) {
 #if SNAPSHOT_METRICS
-    auto stats = Snapshotter::get().getSaveStats(c_str(name), durationMs);
+    auto stats =
+            Snapshotter::get().getSaveStats(std::string(name).c_str(), durationMs);
 
     MetricsReporter::get().report([stats, sessionUptimeMs,
                                    vulkanUsed](proto::AndroidStudioEvent* event) {
@@ -420,7 +422,7 @@ bool Quickboot::load(const char* name) {
                            "exit.";
 
                 snapshotter.loader().reportInvalid();
-                snapshotter.deleteSnapshot(c_str(name));
+                snapshotter.deleteSnapshot(std::string(name).c_str());
 
                 reportFailedLoad(proto::EmulatorQuickbootLoad::
                                          EMULATOR_QUICKBOOT_LOAD_FAILED,
@@ -474,7 +476,7 @@ void Quickboot::decideFailureReport(
                         .c_str(),
                 WINDOW_MESSAGE_WARNING, kDefaultMessageTimeoutMs);
         Snapshotter::get().loader().reportInvalid();
-        Snapshotter::get().deleteSnapshot(c_str(name));
+        Snapshotter::get().deleteSnapshot(std::string(name).c_str());
 
         mVmOps.vmReset();
         reportFailedLoad(
@@ -670,7 +672,7 @@ bool Quickboot::save(std::string_view name) {
         dwarning(
                 "Not saving state: current state "
                 "does not support snapshotting. Reason: %s", toString_SnapshotSkipReason(vmReason));
-        Snapshotter::get().deleteSnapshot(c_str(name));
+        Snapshotter::get().deleteSnapshot(std::string(name).c_str());
         FailureReason statReason = FailureReason::Empty;
         switch (vmReason) {
             case SNAPSHOT_SKIP_UNSUPPORTED_VK_APP:
@@ -692,7 +694,8 @@ bool Quickboot::save(std::string_view name) {
            int(sessionUptimeMs));
     Stopwatch sw;
     auto res = Snapshotter::get().save(
-            true /* is on exit (so loader can be interrupted) */, c_str(name));
+            true /* is on exit (so loader can be interrupted) */,
+            std::string(name).c_str());
     if (res != OperationStatus::Ok) {
         mWindow.showMessage(
                 absl::StrFormat("The emulator was unable to save %s "
@@ -701,7 +704,7 @@ bool Quickboot::save(std::string_view name) {
                         .c_str(),
                 WINDOW_MESSAGE_WARNING, kDefaultMessageTimeoutMs);
 
-        Snapshotter::get().deleteSnapshot(c_str(name));
+        Snapshotter::get().deleteSnapshot(std::string(name).c_str());
         reportFailedSave(
                 proto::EmulatorQuickbootSave::EMULATOR_QUICKBOOT_SAVE_FAILED);
         return false;
@@ -716,7 +719,7 @@ void Quickboot::invalidate(std::string_view name) {
     if (name.empty()) {
         name = kDefaultBootSnapshot;
     }
-    Snapshotter::get().deleteSnapshot(c_str(name));
+    Snapshotter::get().deleteSnapshot(std::string(name).c_str());
 }
 
 void Quickboot::setShortRunCheck(bool enable) {
@@ -748,7 +751,7 @@ bool androidSnapshot_quickbootSave(const char* _name) {
         androidSnapshot_quickbootInvalidate(name);
     } else {
         if (android::snapshot::Snapshotter::get().isRamFileShared()) {
-            androidSnapshot_setRamFileDirty(c_str(name), false);
+            androidSnapshot_setRamFileDirty(name, false);
         }
         // bohu-TODO: add code to copy to snapshots/avd
         android::snapshot::Quickboot::get()

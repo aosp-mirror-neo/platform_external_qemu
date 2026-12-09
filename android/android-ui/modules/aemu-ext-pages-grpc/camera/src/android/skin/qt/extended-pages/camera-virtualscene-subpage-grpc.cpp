@@ -13,13 +13,15 @@
 
 #include <QByteArray>    // for QByteArray
 #include <QCheckBox>     // for QCheckBox
-#include <QPushButton>
 #include <QFileInfo>     // for QFileInfo
 #include <QMap>          // for QMap
 #include <QMapIterator>  // for QMapIterator
-#include <QSettings>     // for QSettings
-#include <QVariant>      // for QVariant
-#include <functional>    // for __base
+#include <QPointer>
+#include <QPushButton>
+#include <QSettings>  // for QSettings
+#include <QSignalBlocker>
+#include <QVariant>    // for QVariant
+#include <functional>  // for __base
 
 #include "android/avd/util.h"                               // for path_getA...
 #include "android/avd/info.h"
@@ -211,15 +213,23 @@ void CameraVirtualSceneSubpageGrpc::loadUi() {
                 }
             });
 
+    QPointer<CameraVirtualSceneSubpageGrpc> weakThis(this);
     mServiceClient.getAnimationStateAsync(
-            [this](absl::StatusOr<AnimationState*> animation) {
-                if (!animation.ok()) {
+            [weakThis](absl::StatusOr<AnimationState*> animation) {
+                if (!animation.ok() || !*animation) {
                     return;
                 }
-                // Set UI display to correct state.
-                mUi->toggleTV->setChecked(animation.value()->tvon());
+                const bool tvOn = (*animation)->tvon();
+                runOnEmuUiThread([weakThis, tvOn] {
+                    if (!weakThis) {
+                        return;
+                    }
+                    // Set UI display to correct state without firing
+                    // on_toggleTV_toggled().
+                    QSignalBlocker blocker(weakThis->mUi->toggleTV);
+                    weakThis->mUi->toggleTV->setChecked(tvOn);
+                });
             });
-
 
     // Hide the environment button if there is no environment.ini
     const AvdInfo* avdInfo = getConsoleAgents()->settings->avdInfo();
@@ -258,10 +268,6 @@ void CameraVirtualSceneSubpageGrpc::loadInitialSettings() {
                 avdSpecificSettings
                         .value(Ui::Settings::PER_AVD_VIRTUAL_SCENE_POSTER_SIZES)
                         .toMap();
-        const bool savedAnimationState =
-                avdSpecificSettings
-                        .value(Ui::Settings::PER_AVD_VIRTUAL_SCENE_TV_ANIMATION)
-                        .toBool();
 
         // Send the saved posters to the virtual scene.  This is called
         // early during emulator startup.  If a poster has been set via
@@ -295,13 +301,16 @@ void CameraVirtualSceneSubpageGrpc::loadInitialSettings() {
     });
 
     QSettings avdSpecificSettings(avdSettingsFile, QSettings::IniFormat);
-    const bool savedAnimationState =
-            avdSpecificSettings
-                    .value(Ui::Settings::PER_AVD_VIRTUAL_SCENE_TV_ANIMATION)
-                    .toBool();
+    if (avdSpecificSettings.contains(
+                Ui::Settings::PER_AVD_VIRTUAL_SCENE_TV_ANIMATION)) {
+        const bool savedAnimationState =
+                avdSpecificSettings
+                        .value(Ui::Settings::PER_AVD_VIRTUAL_SCENE_TV_ANIMATION,
+                               true)
+                        .toBool();
 
-    // Set animation state.
-    AnimationState animation;
-    animation.set_tvon(savedAnimationState);
-    mServiceClient.setAnimationStateAsync(animation, [](auto ignored) {});
+        AnimationState animation;
+        animation.set_tvon(savedAnimationState);
+        mServiceClient.setAnimationStateAsync(animation, [](auto ignored) {});
+    }
 }
