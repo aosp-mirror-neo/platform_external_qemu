@@ -1701,6 +1701,11 @@ _on_sdkctl_io_dispatcher_io(void* io_opaque,
                 async_socket_io_cancel_time_out(asio);
                 break;
 
+            case ASIO_STATE_CONTINUES:
+                /* Multi-chunk read in progress; timeout was already cancelled
+                 * on ASIO_STATE_STARTED. */
+                break;
+
             case ASIO_STATE_FAILED:
                 /* I/O failure has occurred. Handle the failure. */
                 _on_io_dispatcher_io_failure(dispatcher, asio);
