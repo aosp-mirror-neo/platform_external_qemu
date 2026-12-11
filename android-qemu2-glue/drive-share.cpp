@@ -22,6 +22,7 @@
 #include "aemu/base/files/FileShareOpen.h"
 #include "aemu/base/files/PathUtils.h"
 #include "aemu/base/memory/LazyInstance.h"
+#include "android/cmdline-definitions.h"
 #include "android/console.h"
 #include "android/multi-instance.h"
 #include "android/utils/bufprint.h"
@@ -562,8 +563,13 @@ extern "C" int android_drive_share_init(bool wipe_data,
     }
 
     android::multiinstance::setUpdateDriveShareModeFunc(updateDriveShareMode);
-    bool needApplySnapshot = read_only && isBaseOnDifferentSnapshot(snapshot_name, avdInfo);
-    DriveInitParam param = {blockDefaultType, snapshot_name,
+    const auto* cmdOpts = getConsoleAgents()->settings->android_cmdLineOptions();
+    const char* effectiveSnapshot =
+            (cmdOpts && cmdOpts->no_snapshot_load) ? nullptr : snapshot_name;
+    bool needApplySnapshot =
+            read_only && effectiveSnapshot &&
+            isBaseOnDifferentSnapshot(effectiveSnapshot, avdInfo);
+    DriveInitParam param = {blockDefaultType, effectiveSnapshot,
                             read_only ? android::base::FileShare::Read
                                       : android::base::FileShare::Write,
                             needApplySnapshot};
@@ -583,8 +589,8 @@ extern "C" int android_drive_share_init(bool wipe_data,
         return -1;
     }
     if (baseSnapshotNameFile) {
-        if (read_only && snapshot_name) {
-            fprintf(baseSnapshotNameFile, "%s", snapshot_name);
+        if (read_only && effectiveSnapshot) {
+            fprintf(baseSnapshotNameFile, "%s", effectiveSnapshot);
         }
         fclose(baseSnapshotNameFile);
     }
