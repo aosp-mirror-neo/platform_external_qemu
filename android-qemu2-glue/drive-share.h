@@ -20,6 +20,10 @@ ANDROID_BEGIN_HEADER
 #include "qemu/osdep.h"
 #include "sysemu/blockdev.h"
 
+extern void android_drive_share_schedule_snapshot_cleanup(
+        bool snapshot_dir_cleared,
+        int qemu_version);
+
 extern int android_drive_share_init(bool wipe_data,
                                     bool read_only,
                                     const char* snapshot_name,

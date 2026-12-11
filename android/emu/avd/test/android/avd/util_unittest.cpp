@@ -14,6 +14,7 @@
 #include "android/avd/avd-info.h"
 #include "host-common/hw-config-helper.h"
 #include "android/utils/file_data.h"
+#include "android/utils/path.h"
 #include "android/utils/system.h"
 #include "aemu/base/ArraySize.h"
 #include "aemu/base/files/PathUtils.h"
@@ -407,6 +408,153 @@ TEST(AvdInfoTest, qemu_version_file_with_unicode_path) {
 
     // Verify it can be read back
     EXPECT_EQ(2, avdInfo_getLastRunQemuVersion(info));
+
+    avdInfo_free(info);
+}
+
+TEST(AvdInfoTest, getDataImagePath_falls_back_to_qemu_next_userdata_with_qcow2) {
+    TestSystem sys("/home", 64, "/");
+    TestTempDir* tmp = sys.getTempRoot();
+    ASSERT_TRUE(tmp->makeSubDir("avd_userdata"));
+    std::string avdDir = pj(tmp->pathString(), "avd_userdata");
+
+    AvdInfo* info = avdInfo_new_for_testing(AVD_PHONE);
+    ASSERT_NE(nullptr, info);
+    info->contentPath = ASTRDUP(avdDir.c_str());
+
+    // No userdata files at all.
+    EXPECT_EQ(nullptr, avdInfo_getDataImagePath(info));
+
+    // Only userdata.img (e.g. untouched Studio init image) -> ignore.
+    std::string userdataImg = pj(avdDir, "userdata.img");
+    writeToFile(userdataImg, "ext4");
+    EXPECT_EQ(nullptr, avdInfo_getDataImagePath(info));
+
+    // Only userdata.img.qcow2 without backing userdata.img -> ignore.
+    std::string userdataQcow2 = pj(avdDir, "userdata.img.qcow2");
+    ASSERT_EQ(0, path_delete_file(userdataImg.c_str()));
+    writeToFile(userdataQcow2, "qcow2");
+    EXPECT_EQ(nullptr, avdInfo_getDataImagePath(info));
+
+    // Both userdata.img and userdata.img.qcow2 -> reuse userdata.img.
+    writeToFile(userdataImg, "ext4");
+    ScopedCPtr<char> fallbackPath(avdInfo_getDataImagePath(info));
+    ASSERT_NE(nullptr, fallbackPath.get());
+    EXPECT_STREQ(userdataImg.c_str(), fallbackPath.get());
+
+    // Never fall back to userdata.img in Android build directory mode.
+    info->inAndroidBuild = 1;
+    EXPECT_EQ(nullptr, avdInfo_getDataImagePath(info));
+    info->inAndroidBuild = 0;
+
+    // Prefer userdata-qemu.img when present.
+    std::string userdataQemuImg = pj(avdDir, "userdata-qemu.img");
+    writeToFile(userdataQemuImg, "ext4");
+    ScopedCPtr<char> preferredPath(avdInfo_getDataImagePath(info));
+    ASSERT_NE(nullptr, preferredPath.get());
+    EXPECT_STREQ(userdataQemuImg.c_str(), preferredPath.get());
+
+    avdInfo_free(info);
+}
+
+TEST(AvdInfoTest, deleteSnapshotState_removes_snapshots_dir_and_vmstate_qcow2) {
+    TestSystem sys("/home", 64, "/");
+    TestTempDir* tmp = sys.getTempRoot();
+    ASSERT_TRUE(tmp->makeSubDir("avd_snap"));
+    std::string avdDir = pj(tmp->pathString(), "avd_snap");
+
+    EXPECT_FALSE(avdInfo_deleteSnapshotState(nullptr));
+
+    AvdInfo* emptyInfo = avdInfo_new_for_testing(AVD_PHONE);
+    ASSERT_NE(nullptr, emptyInfo);
+    EXPECT_FALSE(avdInfo_deleteSnapshotState(emptyInfo));
+    emptyInfo->contentPath = ASTRDUP("");
+    EXPECT_FALSE(avdInfo_deleteSnapshotState(emptyInfo));
+    avdInfo_free(emptyInfo);
+
+    AvdInfo* info = avdInfo_new_for_testing(AVD_PHONE);
+    ASSERT_NE(nullptr, info);
+    info->contentPath = ASTRDUP(avdDir.c_str());
+
+    // Succeeds as a no-op when no snapshot artifacts exist.
+    EXPECT_TRUE(avdInfo_deleteSnapshotState(info));
+
+    // Populate qemu-next snapshot artifacts plus unrelated AVD state.
+    std::string relSnap = pj("avd_snap", "snapshots");
+    std::string relDefault = pj(relSnap, "default_boot");
+    std::string relRenderer = pj(relDefault, "renderer");
+    std::string relGfxstream = pj(relRenderer, "gfxstream");
+    ASSERT_TRUE(tmp->makeSubDir(relSnap));
+    ASSERT_TRUE(tmp->makeSubDir(relDefault));
+    ASSERT_TRUE(tmp->makeSubDir(relRenderer));
+    ASSERT_TRUE(tmp->makeSubDir(relGfxstream));
+    std::string snapDir = pj(avdDir, "snapshots");
+    std::string defaultBootDir = pj(snapDir, "default_boot");
+    std::string rendererDir = pj(pj(defaultBootDir, "renderer"), "gfxstream");
+    writeToFile(pj(defaultBootDir, "version.txt"), "475152");
+    writeToFile(pj(defaultBootDir, "snapshot.pb"), "pb");
+    writeToFile(pj(rendererDir, "gfxstream_renderer.bin"), "bin");
+    std::string snapshotsQcow2 = pj(avdDir, "snapshots.qcow2");
+    writeToFile(snapshotsQcow2, "vmstate");
+
+    std::string configIni = pj(avdDir, "config.ini");
+    std::string userdataImg = pj(avdDir, "userdata.img");
+    std::string userdataQcow2 = pj(avdDir, "userdata.img.qcow2");
+    std::string qemuVersion = pj(avdDir, "qemu-version.txt");
+    writeToFile(configIni, "AvdId=test\n");
+    writeToFile(userdataImg, "ext4");
+    writeToFile(userdataQcow2, "qcow2");
+    writeToFile(qemuVersion, "10");
+
+    EXPECT_TRUE(avdInfo_deleteSnapshotState(info));
+    EXPECT_FALSE(path_exists(snapDir.c_str()));
+    EXPECT_FALSE(path_exists(snapshotsQcow2.c_str()));
+    EXPECT_TRUE(path_exists(configIni.c_str()));
+    EXPECT_TRUE(path_exists(userdataImg.c_str()));
+    EXPECT_TRUE(path_exists(userdataQcow2.c_str()));
+    EXPECT_TRUE(path_exists(qemuVersion.c_str()));
+
+    avdInfo_free(info);
+}
+
+TEST(AvdInfoTest, qemu_next_userdata_and_snapshot_cleanup_with_unicode_path) {
+    TestSystem sys("/home", 64, "/");
+    TestTempDir* tmp = sys.getTempRoot();
+    const std::string relAvd = "avd_t\xC3\xABst_\xE4\xB8\xAD\xE6\x96\x87_\xF0\x9F\x9A\x80";
+    ASSERT_TRUE(tmp->makeSubDir(relAvd));
+    const std::string avdDir = pj(tmp->pathString(), relAvd);
+
+    AvdInfo* info = avdInfo_new_for_testing(AVD_PHONE);
+    ASSERT_NE(nullptr, info);
+    info->contentPath = ASTRDUP(avdDir.c_str());
+
+    // Use UTF-8-safe path_empty_file() so multibyte/non-BMP paths work on Windows.
+    const std::string userdataImg = pj(avdDir, "userdata.img");
+    const std::string userdataQcow2 = pj(avdDir, "userdata.img.qcow2");
+    ASSERT_EQ(0, path_empty_file(userdataImg.c_str()));
+    EXPECT_EQ(nullptr, avdInfo_getDataImagePath(info));
+    ASSERT_EQ(0, path_empty_file(userdataQcow2.c_str()));
+    ScopedCPtr<char> fallbackPath(avdInfo_getDataImagePath(info));
+    ASSERT_NE(nullptr, fallbackPath.get());
+    EXPECT_STREQ(userdataImg.c_str(), fallbackPath.get());
+
+    const std::string relSnap = pj(relAvd, "snapshots");
+    const std::string relDefault = pj(relSnap, "default_boot");
+    ASSERT_TRUE(tmp->makeSubDir(relSnap));
+    ASSERT_TRUE(tmp->makeSubDir(relDefault));
+    const std::string snapDir = pj(avdDir, "snapshots");
+    const std::string versionTxt = pj(pj(snapDir, "default_boot"), "version.txt");
+    const std::string snapshotsQcow2 = pj(avdDir, "snapshots.qcow2");
+    ASSERT_EQ(0, path_empty_file(versionTxt.c_str()));
+    ASSERT_EQ(0, path_empty_file(snapshotsQcow2.c_str()));
+    avdInfo_setLastRunQemuVersion(info, 10);
+
+    EXPECT_TRUE(avdInfo_deleteSnapshotState(info));
+    EXPECT_FALSE(path_exists(snapDir.c_str()));
+    EXPECT_FALSE(path_exists(snapshotsQcow2.c_str()));
+    EXPECT_TRUE(path_exists(userdataImg.c_str()));
+    EXPECT_TRUE(path_exists(userdataQcow2.c_str()));
+    EXPECT_EQ(10, avdInfo_getLastRunQemuVersion(info));
 
     avdInfo_free(info);
 }

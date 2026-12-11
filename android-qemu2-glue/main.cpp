@@ -24,6 +24,7 @@
 #include "android/avd/BugreportInfo.h"
 #include "android/avd/info.h"
 #include "android/base/files/IniFile.h"
+#include "android/base/logging/StudioMessage.h"
 #include "android/base/system/System.h"
 #include "android/boot-properties.h"
 #include "android/bootconfig.h"
@@ -155,6 +156,9 @@ extern "C" {
 
 extern "C" bool android_op_wipe_data;
 extern "C" bool android_op_writable_system;
+extern "C" void android_drive_share_schedule_snapshot_cleanup(
+        bool snapshot_dir_cleared,
+        int qemu_version);
 extern int start_android_gnss_grpc_detached(bool& isIpv4,
                                             std::string grpcport,
                                             std::string gnssfilepath);
@@ -1595,6 +1599,70 @@ static SnapshotCompatibleType checkCompatable(std::string srcAvdDir,
     return firstbootCheck;
 }
 
+static bool hasQemuSnapshotArg(int argc, char* const* argv) {
+    for (int i = 0; i < argc; ++i) {
+        if (!strcmp(argv[i], "-append")) {
+            ++i;
+            continue;
+        }
+        if (!strcmp(argv[i], "-snapshot") || !strcmp(argv[i], "--snapshot")) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void reconcileLastRunQemuVersion(const AvdInfo* avd,
+                                        AndroidOptions* opts,
+                                        bool ephemeralSession) {
+    if (opts->grpc_ui || opts->check_snapshot_loadable || opts->ui_only) {
+        return;
+    }
+    const int lastVersion = avdInfo_getLastRunQemuVersion(avd);
+    if (lastVersion == EMULATOR_QEMU_VERSION) {
+        return;
+    }
+    if (lastVersion <= 0) {
+        // Invalid or missing version file (e.g. first run or after
+        // -wipe-data); save the current QEMU version for future runs.
+        if (!ephemeralSession) {
+            dinfo("Saving last run QEMU version for the AVD to %d",
+                  EMULATOR_QEMU_VERSION);
+            avdInfo_setLastRunQemuVersion(avd, EMULATOR_QEMU_VERSION);
+        }
+        return;
+    }
+
+    const char* rawName = avdInfo_getName(avd);
+    const char* avdName = rawName ? rawName : "<build>";
+    if (opts->force_snapshot_load) {
+        dwarning(
+                "Ignoring -force-snapshot-load because AVD '%s' was "
+                "previously launched with QEMU %d (current: QEMU %d).",
+                avdName, lastVersion, EMULATOR_QEMU_VERSION);
+    }
+    opts->no_snapshot_load = true;
+    if (ephemeralSession) {
+        USER_MESSAGE(WARNING)
+                << "AVD '" << avdName
+                << "' was previously launched with a different version of the "
+                   "emulator. Skipping snapshot load and performing a cold "
+                   "boot.";
+        return;
+    }
+
+    USER_MESSAGE(WARNING)
+            << "AVD '" << avdName
+            << "' was previously launched with a different version of the "
+               "emulator. Deleting incompatible snapshots and performing a "
+               "cold boot.";
+    // Defer updating qemu-version.txt until internal qcow2 snapshots are also
+    // removed from writable overlays in android_drive_share_init().
+    const bool dirCleared = avdInfo_deleteSnapshotState(avd);
+    android_drive_share_schedule_snapshot_cleanup(dirCleared,
+                                                  EMULATOR_QEMU_VERSION);
+}
+
 extern "C" AndroidProxyCB* gAndroidProxyCB;
 extern "C" int main(int argc, char** argv) {
 #ifndef _WIN32
@@ -1893,8 +1961,9 @@ extern "C" int main(int argc, char** argv) {
     // snapshot operation, in which case we just wait it out.
     const char* snapshotLockFilePath = avdInfo_getSnapshotLockFilePath(avd);
     // 10 seconds
-    FileLock* snapshotLock =
-            filelock_create_timeout(snapshotLockFilePath, 10000 /* ms */);
+    auto snapshotLock = makeCustomScopedPtr(
+            filelock_create_timeout(snapshotLockFilePath, 10000 /* ms */),
+            filelock_release);
     if (!snapshotLock) {
         // Some snapshot operation took too long.
         android_panic("A snapshot operation for '%s' is pending "
@@ -1923,10 +1992,6 @@ extern "C" int main(int argc, char** argv) {
             opts->read_only ? FileShare::Read : FileShare::Write;
     if (!android::multiinstance::initInstanceShareMode(shareMode)) {
         return 1;
-    }
-
-    if (snapshotLock) {
-        filelock_release(snapshotLock);
     }
 
     if (!emulator_parseFeatureCommandLineOptions(opts, avd, hw)) {
@@ -1992,6 +2057,14 @@ extern "C" int main(int argc, char** argv) {
         }
         boot_property_add_shared_net_ip(shared_net_id);
     }
+
+    // Check and reconcile qemu-version.txt after fallible CLI option checks
+    // above (while still holding snapshotLock, coreHwIniPath, and
+    // multiinstance.lock) and before snapshot loading / autosave setup.
+    reconcileLastRunQemuVersion(
+            avd, opts, opts->read_only || hasQemuSnapshotArg(argc, argv));
+
+    snapshotLock.reset();
 
     args.add2If("-timezone", opts->timezone);
     args.add2If("-dns-server", opts->dns_server);
