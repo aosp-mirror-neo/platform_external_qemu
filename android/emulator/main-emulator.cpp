@@ -224,6 +224,7 @@ static void clean_up_avd_contents_except_config_ini(const char* avd_folder) {
             "data",
             "modem_simulator",
             "default.dtb",
+            "snapshots.qcow2",
             "qemu-version.txt"};
     delete_files(avd_folder, files_to_delete, ARRAY_SIZE(files_to_delete));
 }
@@ -237,7 +238,8 @@ static void clean_up_android_out(const char* android_out) {
             "userdata-qemu.img",  "userdata-qemu.img.qcow2",
             "userdata.img.qcow2", "cache.img.qcow2",
             "version_num.cache",  "hardware-qemu.ini",
-            "emulator-user.ini",  "qemu-version.txt"};
+            "emulator-user.ini",  "snapshots.qcow2",
+            "qemu-version.txt"};
     delete_files(android_out, files_to_delete, ARRAY_SIZE(files_to_delete));
 }
 

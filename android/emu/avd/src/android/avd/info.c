@@ -1641,7 +1641,21 @@ char* avdInfo_getSystemImageDevicePathInGuest(const AvdInfo* i) {
 
 char* avdInfo_getDataImagePath(const AvdInfo* i) {
     const char* imageName = _imageFileNames[AVD_IMAGE_USERDATA];
-    return _avdInfo_getContentFilePath(i, imageName);
+    char* path = _avdInfo_getContentFilePath(i, imageName);
+    if (path != NULL || i->inAndroidBuild) {
+        return path;
+    }
+    // AVDs first booted with qemu-next keep writable userdata in
+    // userdata.img.qcow2 backed by userdata.img rather than userdata-qemu.img.
+    // Require the .qcow2 overlay so an untouched init userdata.img copied by
+    // Studio on older API levels is not treated as active userdata.
+    char* qcow2Path = _avdInfo_getContentFilePath(i, "userdata.img.qcow2");
+    if (qcow2Path != NULL) {
+        AFREE(qcow2Path);
+        return _avdInfo_getContentFilePath(i,
+                                           _imageFileNames[AVD_IMAGE_INITDATA]);
+    }
+    return NULL;
 }
 
 char* avdInfo_getDefaultDataImagePath(const AvdInfo* i) {
@@ -2489,7 +2503,7 @@ int avdInfo_getLastRunQemuVersion(const AvdInfo* info) {
     return out_value;
 }
 
-void avdInfo_setLastRunQemuVersion(AvdInfo* info, int version) {
+void avdInfo_setLastRunQemuVersion(const AvdInfo* info, int version) {
     char qemuVersionPath[MAX_PATH];
     char *p = qemuVersionPath, *end = p + sizeof(qemuVersionPath);
     p = bufprint(p, end, "%s" PATH_SEP "%s", info->contentPath, AVD_QEMU_VERSION_FILENAME);
@@ -2506,4 +2520,48 @@ void avdInfo_setLastRunQemuVersion(AvdInfo* info, int version) {
 
     fprintf(f, "%d", version);
     fclose(f);
+}
+
+bool avdInfo_deleteSnapshotState(const AvdInfo* info) {
+    if (info == NULL || info->contentPath == NULL ||
+        info->contentPath[0] == '\0') {
+        return false;
+    }
+
+    bool ok = true;
+    char* snapshotsDir = _avdInfo_getContentFilePath(info, "snapshots");
+    if (snapshotsDir != NULL) {
+        const bool isDir = path_is_dir(snapshotsDir);
+        const int res = isDir ? path_delete_dir(snapshotsDir)
+                              : path_delete_file(snapshotsDir);
+        if (res != 0) {
+            const int err = errno;
+            if (isDir) {
+                dwarning(
+                        "Failed to delete incompatible snapshot directory "
+                        "'%s' (status=%d, errno=%d: %s)",
+                        snapshotsDir, res, err, strerror(err));
+            } else {
+                dwarning(
+                        "Failed to delete incompatible snapshot directory "
+                        "'%s': %s",
+                        snapshotsDir, strerror(err));
+            }
+            ok = false;
+        }
+        AFREE(snapshotsDir);
+    }
+
+    char* snapshotsQcow2 = _avdInfo_getContentFilePath(info, "snapshots.qcow2");
+    if (snapshotsQcow2 != NULL) {
+        if (path_delete_file(snapshotsQcow2) != 0) {
+            const int err = errno;
+            dwarning("Failed to delete incompatible snapshot image '%s': %s",
+                     snapshotsQcow2, strerror(err));
+            ok = false;
+        }
+        AFREE(snapshotsQcow2);
+    }
+
+    return ok;
 }

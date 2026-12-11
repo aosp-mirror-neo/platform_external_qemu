@@ -573,8 +573,8 @@ int main(int argc, char* argv[]) {
     }
 
     // Ensure -grpc-ui is present so it survives the options reset in
-    // emulator_parseCommonCommandLineOptions, allowing us to skip the
-    // QEMU version check in main-common.c.
+    // emulator_parseCommonCommandLineOptions (used below for gRPC pixel
+    // streaming).
     modified_argv_storage.push_back((char*)"-grpc-ui");
 
     int modified_argc = (int)modified_argv_storage.size();
