@@ -835,6 +835,12 @@ static void pipeDevice_doCommand_v1(PipeDevice* dev, uint32_t command) {
     (COMMAND_BUFFER_SIZE / (sizeof(uint64_t) + sizeof(uint32_t)))
 
 static void pipeDevice_doOpenClose_v2(PipeDevice* dev, uint32_t id) {
+    if (!dev->open_command) {
+        qemu_log_mask(LOG_GUEST_ERROR,
+                      "%s: open_command is not mapped (id=%u)\n",
+                      __func__, id);
+        return;
+    }
     PipeCommand* commandBuffer = (PipeCommand*)map_guest_buffer(
             dev->open_command->command_buffer_ptr,
             COMMAND_BUFFER_SIZE, /*is_write*/1);
@@ -1339,7 +1345,8 @@ static uint64_t pipe_dev_read_v2(PipeDevice* dev, hwaddr offset) {
         case PIPE_REG_GET_SIGNALLED: {
             int count = 0;
             HwPipe* pipe;
-            while (count < dev->signalled_pipe_buffer_size &&
+            while (dev->signalled_pipe_buffer &&
+                   count < dev->signalled_pipe_buffer_size &&
                    (pipe = wanted_pipes_pop_first_v2(dev)) != NULL) {
                 dev->signalled_pipe_buffer[count].id = pipe->id;
                 dev->signalled_pipe_buffer[count].flags =
