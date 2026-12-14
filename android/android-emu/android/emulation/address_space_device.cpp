@@ -27,6 +27,7 @@
 #include "aemu/base/memory/LazyInstance.h"
 #include "aemu/base/synchronization/Lock.h"
 
+#include <cerrno>
 #include <cstring>
 #include <map>
 #include <memory>
@@ -642,7 +643,7 @@ int goldfish_address_space_memory_state_set_load_resources(
 }
 
 int goldfish_address_space_memory_state_load(android::base::Stream *stream) {
-    return sAddressSpaceDeviceState->load(stream) ? 0 : 1;
+    return sAddressSpaceDeviceState->load(stream) ? 0 : -EINVAL;
 }
 
 int goldfish_address_space_memory_state_save(android::base::Stream *stream) {
