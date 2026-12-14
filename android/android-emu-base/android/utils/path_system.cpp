@@ -37,6 +37,12 @@ ABool path_is_regular(const char* path) {
     return System::get()->pathIsFile(path);
 }
 
+ABool path_is_zero_length_file(const char* path) {
+    // pathFileSize() fails on anything that is not a regular file.
+    System::FileSize size = 0;
+    return path && System::get()->pathFileSize(path, &size) && size == 0;
+}
+
 ABool path_is_dir(const char*  path) {
     if (!path) return false;
     return System::get()->pathIsDir(path);

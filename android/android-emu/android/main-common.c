@@ -991,10 +991,14 @@ static bool emulator_handleCommonEmulatorOptions(AndroidOptions* opts,
         do {
             if (!opts->data) {
                 dataImage = avdInfo_getDataImagePath(avd);
-                if (dataImage != NULL) {
+                /* A kill while the image is being created leaves it empty.
+                 * Such an image counts as missing: the first-time setup
+                 * removes it and creates it again. */
+                if (dataImage != NULL && !path_is_zero_length_file(dataImage)) {
                     D("autoconfig: -data %s", dataImage);
                     break;
                 }
+                AFREE(dataImage);
                 dataImage = avdInfo_getDefaultDataImagePath(avd);
                 if (dataImage == NULL) {
                     derror("No data image path for this configuration!");
