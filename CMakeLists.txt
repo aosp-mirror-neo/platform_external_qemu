@@ -172,11 +172,21 @@ set(DBG_INFO ${CMAKE_BINARY_DIR}/build/debug_info)
 # Symbol extraction is not supported when cross compiling.
 set(ANDROID_SYMBOL_DIR ${CMAKE_BINARY_DIR}/build/symbols)
 if(NOT OPTION_CRASHUPLOAD STREQUAL "NONE")
+  # The upload tool reads the symbol server key from this file, which keeps the
+  # key out of the build commands.
   if(WIN32)
-    file(STRINGS "$ENV{USERPROFILE}/.emulator_symbol_server_key"
-         BREAKPAD_API_KEY)
+    file(TO_CMAKE_PATH "$ENV{USERPROFILE}/.emulator_symbol_server_key"
+         BREAKPAD_API_KEY_FILE)
   else()
-    file(STRINGS "$ENV{HOME}/.emulator_symbol_server_key" BREAKPAD_API_KEY)
+    set(BREAKPAD_API_KEY_FILE "$ENV{HOME}/.emulator_symbol_server_key")
+  endif()
+  if(NOT EXISTS "${BREAKPAD_API_KEY_FILE}")
+    message(
+      FATAL_ERROR
+        "Cannot upload symbols: cannot read the symbol server key file "
+        "${BREAKPAD_API_KEY_FILE}. Put the symbol server API key in that "
+        "file, or configure with -DOPTION_CRASHUPLOAD=NONE to build without "
+        "uploading symbols.")
   endif()
   message(STATUS "Uploading symbols to ${BREAKPAD_API_URL}")
 endif()
