@@ -1313,7 +1313,7 @@ static int startEmulatorWithMinConfig(int argc,
     // and gpu make/model/version
 #if defined(__APPLE__) && defined(__aarch64__)
     shouldDisableAsyncSwap = false;
-#else
+#elif !(defined(__linux__) && defined(__aarch64__))
     shouldDisableAsyncSwap |= !strncmp("arm", kTarget.androidArch, 3) ||
                               System::get()->getProgramBitness() == 32;
 #endif
@@ -3504,7 +3504,7 @@ extern "C" int main(int argc, char** argv) {
         // and gpu make/model/version
 #if defined(__APPLE__) && defined(__aarch64__)
         shouldDisableAsyncSwap = false;
-#else
+#elif !(defined(__linux__) && defined(__aarch64__))
         shouldDisableAsyncSwap |= !strncmp("arm", kTarget.androidArch, 3) ||
                                   System::get()->getProgramBitness() == 32;
 #endif

@@ -165,8 +165,7 @@ static const MemMapEntry a15memmap[] = {
     [RANCHU_GOLDFISH_BATTERY] = { 0x0a040000, 0x00001000 },
     [RANCHU_GOLDFISH_EVDEV] =   { 0x0a050000, 0x00001000 },
     [RANCHU_GOLDFISH_PIPE] =    { 0x0a060000, 0x00002000 },
-// TODO(bohu): check on rockpi to see if the sync device works there too
-#if APPLE_SILICON
+#if APPLE_SILICON || (defined(__linux__) && defined(__aarch64__))
     [RANCHU_GOLDFISH_SYNC] =    { 0x0a070000, 0x00002000 },
 #endif
     [VIRT_PLATFORM_BUS] =       { 0x0c000000, 0x02000000 },
@@ -199,7 +198,7 @@ static const int a15irqmap[] = {
     [RANCHU_GOLDFISH_AUDIO] = 18,
     [RANCHU_GOLDFISH_EVDEV] = 19,
     [RANCHU_GOLDFISH_PIPE] = 20,
-#if APPLE_SILICON
+#if APPLE_SILICON || (defined(__linux__) && defined(__aarch64__))
     [RANCHU_GOLDFISH_SYNC] = 21,
 #endif
     [VIRT_MMIO] = 32, /* ...to 16 + NUM_VIRTIO_TRANSPORTS - 1 */
@@ -1532,7 +1531,7 @@ static void machvirt_init(MachineState *machine)
     create_simple_device(vms, pic, RANCHU_GOLDFISH_PIPE, "goldfish_pipe",
                          "google,android-pipe\0"
                          "generic,android-pipe", 2, 0, 0);
-#if APPLE_SILICON
+#if APPLE_SILICON || (defined(__linux__) && defined(__aarch64__))
     create_simple_device(vms, pic, RANCHU_GOLDFISH_SYNC, "goldfish_sync",
                          "google,goldfish-sync\0"
                          "generic,goldfish-sync", 2, 0, 0);
