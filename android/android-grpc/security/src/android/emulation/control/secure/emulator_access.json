@@ -72,6 +72,7 @@
                 "/android.emulation.control.EmulatorController/getBattery",
                 "/android.emulation.control.EmulatorController/setGps",
                 "/android.emulation.control.EmulatorController/getGps",
+                "/android.emulation.control.EmulatorController/streamGps",
                 "/android.emulation.control.EmulatorController/sendPhone",
                 "/android.emulation.control.EmulatorController/sendSms",
                 "/android.emulation.control.EmulatorController/setDisplayConfigurations",
