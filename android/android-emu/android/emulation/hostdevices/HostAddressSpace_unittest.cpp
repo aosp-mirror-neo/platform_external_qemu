@@ -14,6 +14,7 @@
 #include "android/emulation/hostdevices/HostAddressSpace.h"
 
 #include "aemu/base/AlignedBuf.h"
+#include "aemu/base/files/MemStream.h"
 #include "android/console.h"
 #include "android/emulation/address_space_device.h"
 #include "host-common/address_space_device.h"
@@ -22,6 +23,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <cerrno>
 #include <cstdint>
 #include <cstring>
 #include <vector>
@@ -356,6 +358,21 @@ TEST_F(HostAddressSpaceTest, RunDeallocationCallbacksOnceAndWithoutHoldingLock) 
     ops->run_deallocation_callbacks(kGpa);
     EXPECT_EQ(1, state.outerCalls);
     EXPECT_EQ(1, state.innerCalls);
+}
+
+TEST_F(HostAddressSpaceTest, MemoryStateLoadReturnsNegativeErrnoOnFailure) {
+    // Write a truncated shared-slots MemBlock (claims 4096 bytes, supplies 0)
+    // so AddressSpaceDeviceState::load() fails cleanly and verify that
+    // goldfish_address_space_memory_state_load() returns a negative errno for
+    // QEMU's vmstate_load_state().
+    base::MemStream stream;
+    stream.putBe32(1u);
+    stream.putBe64(0x1000'0000ULL);
+    stream.putBe32(4096u);
+    stream.rewind();
+
+    EXPECT_EQ(-EINVAL,
+              emulation::goldfish_address_space_memory_state_load(&stream));
 }
 
 } // namespace android

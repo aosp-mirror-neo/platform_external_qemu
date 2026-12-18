@@ -168,6 +168,26 @@ TEST(Path, PathExists) {
     }
 }
 
+TEST(Path, IsZeroLengthFile) {
+    TestTempDir tempDir("IsZeroLengthFileTest");
+    auto filePath = tempDir.makeSubPath("userdata-汉字.img");
+
+    EXPECT_FALSE(path_is_zero_length_file(nullptr));
+    EXPECT_FALSE(path_is_zero_length_file(filePath.c_str()));
+
+    ASSERT_EQ(0, path_empty_file(filePath.c_str()));
+    EXPECT_TRUE(path_is_zero_length_file(filePath.c_str()));
+
+    FILE* fp = android_fopen(filePath.c_str(), "wb");
+    ASSERT_NE(nullptr, fp);
+    ASSERT_EQ(1u, fwrite("x", 1, 1, fp));
+    fclose(fp);
+    EXPECT_FALSE(path_is_zero_length_file(filePath.c_str()));
+
+    // A directory is not a file, whatever size the file system gives it.
+    EXPECT_FALSE(path_is_zero_length_file(tempDir.path()));
+}
+
 #ifdef _WIN32
 TEST(Path, Win32GetAllocatedFileSize) {
     TestTempDir tempDir("Win32GetAllocatedFileSizeTest");

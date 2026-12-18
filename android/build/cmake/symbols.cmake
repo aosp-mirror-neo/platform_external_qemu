@@ -27,7 +27,7 @@ endif()
 #
 # The following are optional:
 #
-# * API_KEY: The API key to use for uploading symbols.
+# * KEY_FILE: The file that holds the API key to use for uploading symbols.
 # * URI: The URI of the server to upload the symbols to.
 function(android_upload_symbols)
   if(POLICY CMP0116)
@@ -45,7 +45,7 @@ function(android_upload_symbols)
 
   # Parse arguments
   set(options)
-  set(oneValueArgs TARGET API_KEY DIRECTORY URI)
+  set(oneValueArgs TARGET KEY_FILE DIRECTORY URI)
   cmake_parse_arguments(symbols "${options}" "${oneValueArgs}"
                         "${multiValueArgs}" ${ARGN})
 
@@ -80,25 +80,34 @@ function(android_upload_symbols)
                      symbols-cross-breakpad)
   endif()
 
-  # Configure the upload executable, it works differently on all platforms
+  # Configure the upload command. upload_symbols.py runs sym_upload, retries
+  # failed runs and reads the key from the key file, so the key is not part of
+  # the build command.
   set(DEST "${symbols_DIRECTORY}/${symbols_TARGET}.sym")
-  if(NOT symbols_API_KEY OR NOT symbols_URI)
+  if(NOT symbols_KEY_FILE OR NOT symbols_URI)
     set(UPLOAD_CMD echo "Not uploading symbols.")
   else()
-    if(WIN32)
-      set(UPLOAD_CMD sym_upload -p $<TARGET_FILE:${symbols_TARGET}>
-                     ${symbols_URI} ${symbols_API_KEY})
-    else()
-      set(UPLOAD_CMD
-          sym_upload
-          -f
-          -p
-          sym-upload-v2
-          -k
-          ${symbols_API_KEY}
-          ${DEST}
-          ${symbols_URI})
+    get_filename_component(
+      BREAKPAD_DIR "${ANDROID_QEMU2_TOP_DIR}/../google-breakpad" ABSOLUTE)
+    set(UPLOAD_SYMBOLS_SCRIPT "${BREAKPAD_DIR}/symbol_tools/upload_symbols.py")
+    if(NOT EXISTS "${UPLOAD_SYMBOLS_SCRIPT}")
+      message(
+        FATAL_ERROR
+          "Cannot upload symbols: ${UPLOAD_SYMBOLS_SCRIPT} is missing. "
+          "Sync external/google-breakpad to a revision that has "
+          "symbol_tools/upload_symbols.py, or configure with "
+          "-DOPTION_CRASHUPLOAD=NONE to build without uploading symbols.")
     endif()
+    set(UPLOAD_CMD
+        "${Python_EXECUTABLE}"
+        "${UPLOAD_SYMBOLS_SCRIPT}"
+        "--sym-upload"
+        "$<TARGET_FILE:sym_upload>"
+        "--server"
+        "${symbols_URI}"
+        "--key-file"
+        "${symbols_KEY_FILE}"
+        "${DEST}")
   endif()
 
   if(APPLE)

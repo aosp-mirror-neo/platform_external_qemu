@@ -33,10 +33,13 @@ android_add_library(
       modem_main.cpp
       ModemLegacy.cpp
       ModemSimulator.cpp
-      tinyxml2/tinyxml2.cpp)
+      tinyxml2/tinyxml2.cpp
+  POSIX android-base/file.cpp)
 
-target_link_libraries(modem_simulator_lib PRIVATE android-emu android-emu-base-headers
-                      android-emu-utils glib2)
+target_link_libraries(
+  modem_simulator_lib
+  PUBLIC absl::strings
+  PRIVATE android-emu android-emu-base-headers android-emu-utils glib2)
 target_include_directories(
   modem_simulator_lib
   PUBLIC ${MODEM_SIMULATOR_ROOT}/
@@ -57,3 +60,13 @@ if(WINDOWS_MSVC_X86_64 AND CROSSCOMPILE)
   # Workaround for the clang-cl driver
   target_compile_definitions(modem_simulator_lib PRIVATE "_HAS_STATIC_RTTI")
 endif()
+
+android_add_test(
+  TARGET modem_simulator_android_base_unittests
+  SRC android-base/file_unittest.cpp
+  LINUX android-base/file.cpp
+  DARWIN android-base/file.cpp
+  DEPS gtest gtest_main)
+target_include_directories(
+  modem_simulator_android_base_unittests
+  PRIVATE ${ANDROID_QEMU2_TOP_DIR}/android/third_party/modem-simulator)

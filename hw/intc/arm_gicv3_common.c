@@ -300,10 +300,9 @@ static void arm_gicv3_common_reset(DeviceState *dev)
         cs->gicr_waker = GICR_WAKER_ProcessorSleep | GICR_WAKER_ChildrenAsleep;
         cs->gicr_propbaser = 0;
         cs->gicr_pendbaser = 0;
-        /* If we're resetting a TZ-aware GIC as if secure firmware
-         * had set it up ready to start a kernel in non-secure, we
-         * need to set interrupts to group 1 so the kernel can use them.
-         * Otherwise they reset to group 0 like the hardware.
+        /* For direct non-secure Linux boot (with or without TrustZone),
+         * set interrupts to group 1 as firmware (and KVM vGICv3) would so
+         * the kernel can use them. Otherwise reset to group 0 like hardware.
          */
         if (s->irq_reset_nonsecure) {
             cs->gicr_igroupr0 = 0xffffffff;
@@ -355,10 +354,9 @@ static void arm_gicv3_common_reset(DeviceState *dev)
     gicv3_cache_all_target_cpustates(s);
 
     if (s->irq_reset_nonsecure) {
-        /* If we're resetting a TZ-aware GIC as if secure firmware
-         * had set it up ready to start a kernel in non-secure, we
-         * need to set interrupts to group 1 so the kernel can use them.
-         * Otherwise they reset to group 0 like the hardware.
+        /* For direct non-secure Linux boot (with or without TrustZone),
+         * set interrupts to group 1 as firmware (and KVM vGICv3) would so
+         * the kernel can use them. Otherwise reset to group 0 like hardware.
          */
         for (i = GIC_INTERNAL; i < s->num_irq; i++) {
             gicv3_gicd_group_set(s, i);
@@ -371,13 +369,13 @@ static void arm_gic_common_linux_init(ARMLinuxBootIf *obj,
 {
     GICv3State *s = ARM_GICV3_COMMON(obj);
 
-    if (s->security_extn && !secure_boot) {
-        /* We're directly booting a kernel into NonSecure. If this GIC
-         * implements the security extensions then we must configure it
-         * to have all the interrupts be NonSecure (this is a job that
-         * is done by the Secure boot firmware in real hardware, and in
-         * this mode QEMU is acting as a minimalist firmware-and-bootloader
-         * equivalent).
+    if (!secure_boot) {
+        /* We're directly booting a kernel into NonSecure (or without
+         * TrustZone). Configure all interrupts as Group 1 (matching
+         * Secure boot firmware setup and KVM's vGICv3 default), even when
+         * security_extn is false (GICD_CTLR.DS == 1), because older
+         * kernels (such as Linux 3.18) do not write IGROUPR and only
+         * enable Group 1 interrupts.
          */
         s->irq_reset_nonsecure = true;
     }

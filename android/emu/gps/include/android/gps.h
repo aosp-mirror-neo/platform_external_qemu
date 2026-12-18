@@ -16,6 +16,7 @@
 #include "android/utils/compiler.h"
 
 #include <stdbool.h>
+#include <stdint.h>
 #ifdef _MSC_VER
 #include "msvc-posix.h"
 #else
@@ -97,5 +98,19 @@ extern void android_gps_set_gps_signal(bool enable);
 
 typedef void (*android_gps_location_callback_t)(void);
 extern void android_gps_register_location_callback(android_gps_location_callback_t callback);
+
+// Multi-listener host-side observer API for GPS coordinate and signal changes.
+// Callbacks are invoked outside s_set_location_mutex (though callers such as
+// QEMU's main looper may still hold VmLock). Observers may read state via
+// android_gps_get_location() / android_gps_get_gps_signal(), and MUST NOT
+// acquire VmLock or call mutating or observer-registration android_gps_* APIs.
+// Passing a null callback is a no-op and returns 0. Calling
+// android_gps_remove_location_observer() synchronously waits for any in-flight
+// notification before returning.
+typedef void (*android_gps_location_observer_t)(void* context);
+extern uint64_t android_gps_add_location_observer(
+        void* context,
+        android_gps_location_observer_t callback);
+extern void android_gps_remove_location_observer(uint64_t observer_id);
 
 ANDROID_END_HEADER

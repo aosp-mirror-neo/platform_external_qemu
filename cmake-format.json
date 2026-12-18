@@ -380,7 +380,7 @@
     "android_upload_symbols": {
       "kwargs": {
         "TARGET": "*",
-        "API_KEY": "*",
+        "KEY_FILE": "*",
         "DIRECTORY": "*",
         "URI": "*"
       }

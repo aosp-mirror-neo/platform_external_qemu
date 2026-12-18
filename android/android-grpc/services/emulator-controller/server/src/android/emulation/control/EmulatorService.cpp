@@ -65,6 +65,7 @@
 #include "android/emulation/control/camera/VirtualSceneCamera.h"
 #include "android/emulation/control/clipboard/Clipboard.h"
 #include "android/emulation/control/finger_agent.h"
+#include "android/emulation/control/gps/GpsStream.h"
 #include "android/emulation/control/hw_control_agent.h"
 #include "android/emulation/control/interceptor/LoggingInterceptor.h"
 #include "android/emulation/control/keyboard/AndroidEventSender.h"
@@ -135,14 +136,14 @@ static Status toGrpcStatus(const absl::Status& status) {
 // Logic and data behind the server's behavior.
 class EmulatorControllerImpl final
     : public EmulatorController::WithCallbackMethod_streamAnimationState<
-              EmulatorController::WithCallbackMethod_streamLogcat<
+              EmulatorController::WithCallbackMethod_streamGps<EmulatorController::WithCallbackMethod_streamLogcat<
                       EmulatorController::WithCallbackMethod_streamClipboard<
                               EmulatorController::WithCallbackMethod_streamNotification<
                                       EmulatorController::WithCallbackMethod_streamInputEvent<
                                               EmulatorController::
                                                       WithCallbackMethod_injectWheel<
                                                               EmulatorController::
-                                                                      Service>>>>>> {
+                                                                      Service>>>>>>> {
 public:
     EmulatorControllerImpl(const AndroidConsoleAgents* agents)
         : mAgents(agents),
@@ -155,6 +156,7 @@ public:
           mWheelEventSender(std::make_shared<WheelEventSender>(agents)),
           mCamera(agents->sensors),
           mAnimationStateStream(agents->virtual_scene),
+          mGpsStream(agents->location),
           mClipboard(Clipboard::getClipboard(agents->clipboard)),
           mLooper(android::base::ThreadLooper::get()),
           mNotificationStream(&mCamera, agents) {}
@@ -211,71 +213,22 @@ public:
         return Status::OK;
     }
 
-    Status setGps(ServerContext* context,
-                  const GpsState* requestPtr,
-                  ::google::protobuf::Empty* reply) override {
-        auto agent = mAgents->location;
-        GpsState request = *requestPtr;
-
-        android::base::ThreadLooper::runOnMainLooperAndWaitForCompletion(
-                [agent, request]() {
-                    // Apply the signal first so the fix sent below honors it.
-                    if (request.has_signal_enabled() &&
-                        agent->gpsSetGpsSignal) {
-                        agent->gpsSetGpsSignal(request.signal_enabled());
-                    }
-
-                    struct timeval tVal;
-                    memset(&tVal, 0, sizeof(tVal));
-                    auto now = std::chrono::system_clock::now();
-                    auto duration = now.time_since_epoch();
-                    auto seconds =
-                            std::chrono::duration_cast<std::chrono::seconds>(
-                                    duration);
-                    auto microseconds =
-                            std::chrono::duration_cast<
-                                    std::chrono::microseconds>(duration) -
-                            std::chrono::duration_cast<std::chrono::seconds>(
-                                    duration);
-
-                    tVal.tv_sec = seconds.count();
-                    tVal.tv_usec = microseconds.count();
-                    agent->gpsSendLoc(request.latitude(), request.longitude(),
-                                      request.altitude(), request.speed(),
-                                      request.bearing(), request.satellites(),
-                                      &tVal);
-                });
-
-        return Status::OK;
+    Status setGps(ServerContext* /*context*/,
+                  const GpsState* request,
+                  ::google::protobuf::Empty* /*reply*/) override {
+        return mGpsStream.setGps(*request);
     }
 
-    Status getGps(ServerContext* context,
-                  const Empty* request,
+    Status getGps(ServerContext* /*context*/,
+                  const Empty* /*request*/,
                   GpsState* reply) override {
-        auto agent = mAgents->location;
+        return mGpsStream.getGps(reply);
+    }
 
-        android::base::ThreadLooper::runOnMainLooperAndWaitForCompletion(
-                [agent, request, reply]() {
-                    double lat, lon, speed, heading, elevation;
-                    int32_t count;
-
-                    // TODO(jansene):Implement in underlying agent.
-                    reply->set_passiveupdate(agent->gpsGetPassiveUpdate());
-                    agent->gpsGetLoc(&lat, &lon, &elevation, &speed, &heading,
-                                     &count);
-
-                    reply->set_latitude(lat);
-                    reply->set_longitude(lon);
-                    reply->set_speed(speed);
-                    reply->set_bearing(heading);
-                    reply->set_altitude(elevation);
-                    reply->set_satellites(count);
-                    if (agent->gpsGetGpsSignal) {
-                        reply->set_signal_enabled(agent->gpsGetGpsSignal());
-                    }
-                });
-
-        return Status::OK;
+    ::grpc::ServerWriteReactor<GpsState>* streamGps(
+            ::grpc::CallbackServerContext* /*context*/,
+            const Empty* /*request*/) override {
+        return mGpsStream.streamGps();
     }
 
     Status setPhysicalModel(ServerContext* context,
@@ -1733,6 +1686,7 @@ private:
 
     VirtualSceneCamera mCamera;
     AnimationStateStream mAnimationStateStream;
+    GpsStream mGpsStream;
     Clipboard* mClipboard;
     Looper* mLooper;
 
