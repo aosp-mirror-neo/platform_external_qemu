@@ -1303,6 +1303,9 @@ static bool emulator_handleCommonEmulatorOptions(AndroidOptions* opts,
         minRam = 2048;
     } else if (avdInfo_getAvdFlavor(avd) == AVD_XR) {
         minRam = 4096;
+    } else if (avdInfo_getAvdFlavor(avd) == AVD_ANDROID_AUTO &&
+               apiLevel >= 36 && minRam < 4096) {
+        minRam = 4096;
     }
 
     /* just remove any lower bound for low ram device:
