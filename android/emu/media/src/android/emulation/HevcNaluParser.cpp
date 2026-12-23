@@ -272,12 +272,11 @@ const uint8_t* HevcNaluParser::getNextStartCodeHeader(const uint8_t* frame,
     window |= (uint32_t)frame[1] << 8;
     window |= frame[2];
 
+    if (!(window ^ startHeaderMask)) {
+        return &frame[0];
+    }
     if (szBytes == 3) {
-        if (!(window ^ startHeaderMask)) {
-            return &frame[0];
-        } else {
-            return nullptr;
-        }
+        return nullptr;
     }
 
     size_t remaining = szBytes - 3;

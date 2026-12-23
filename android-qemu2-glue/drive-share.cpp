@@ -17,14 +17,17 @@
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "aemu/base/files/FileShareOpen.h"
 #include "aemu/base/files/PathUtils.h"
 #include "aemu/base/memory/LazyInstance.h"
+#include "android/cmdline-definitions.h"
 #include "android/console.h"
 #include "android/multi-instance.h"
 #include "android/utils/bufprint.h"
+#include "android/utils/debug.h"
 #include "android/utils/eintr_wrapper.h"
 #include "android/utils/path.h"
 #include "android/utils/tempfile.h"
@@ -32,6 +35,7 @@
 
 extern "C" {
 #include "block/block.h"
+#include "block/snapshot.h"
 #include "qapi/error.h"
 #include "qapi/qmp/qdict.h"
 #include "qapi/qmp/qstring.h"
@@ -552,18 +556,99 @@ static bool updateDriveShareMode(const char* snapshotName,
     return true;
 }
 
+static bool sClearIncompatibleSnapshots = false;
+static bool sSaveVersionAfterSnapshotCleanup = false;
+static int sPendingQemuVersion = 0;
+
+extern "C" void android_drive_share_schedule_snapshot_cleanup(
+        bool snapshot_dir_cleared,
+        int qemu_version) {
+    sClearIncompatibleSnapshots = true;
+    sSaveVersionAfterSnapshotCleanup = snapshot_dir_cleared;
+    sPendingQemuVersion = qemu_version;
+}
+
+static bool deleteDriveInternalSnapshots(BlockDriverState* bs) {
+    if (bdrv_get_flags(bs) & BDRV_O_TEMPORARY) {
+        dwarning(
+                "Skipping internal snapshot removal on '%s' because the "
+                "overlay is temporary (BDRV_O_TEMPORARY)",
+                bdrv_get_device_or_node_name(bs));
+        return false;
+    }
+    if (!bdrv_can_snapshot(bs)) {
+        return true;
+    }
+    QEMUSnapshotInfo* snTab = nullptr;
+    const int nbSns = bdrv_snapshot_list(bs, &snTab);
+    if (nbSns < 0) {
+        dwarning("Failed to list internal snapshots on '%s': %s",
+                 bdrv_get_device_or_node_name(bs), strerror(-nbSns));
+        return false;
+    }
+    bool ok = true;
+    for (int i = 0; i < nbSns; ++i) {
+        Error* err = nullptr;
+        if (bdrv_snapshot_delete(bs, snTab[i].id_str, snTab[i].name, &err) <
+            0) {
+            dwarning("Failed to delete incompatible snapshot '%s' on '%s': %s",
+                     snTab[i].name, bdrv_get_device_or_node_name(bs),
+                     err ? error_get_pretty(err) : "unknown error");
+            error_free(err);
+            ok = false;
+        }
+    }
+    if (nbSns > 0) {
+        const int flushRet = bdrv_flush(bs);
+        if (flushRet < 0) {
+            dwarning(
+                    "Failed to flush '%s' after deleting internal snapshots: "
+                    "%s",
+                    bdrv_get_device_or_node_name(bs), strerror(-flushRet));
+            ok = false;
+        }
+    }
+    g_free(snTab);
+    return ok;
+}
+
+static bool deleteAllInternalSnapshots() {
+    bool ok = true;
+    BdrvNextIterator it;
+    for (BlockDriverState* bs = bdrv_first(&it); bs; bs = bdrv_next(&it)) {
+        AioContext* ctx = bdrv_get_aio_context(bs);
+        aio_context_acquire(ctx);
+        if (!deleteDriveInternalSnapshots(bs)) {
+            ok = false;
+        }
+        aio_context_release(ctx);
+    }
+    return ok;
+}
+
 extern "C" int android_drive_share_init(bool wipe_data,
                                         bool read_only,
                                         const char* snapshot_name,
                                         BlockInterfaceType blockDefaultType,
                                         const AvdInfo* avdInfo) {
+    const bool clearSnapshots =
+            std::exchange(sClearIncompatibleSnapshots, false);
+    const bool saveVersionOnSuccess =
+            std::exchange(sSaveVersionAfterSnapshotCleanup, false);
+    const int pendingQemuVersion = std::exchange(sPendingQemuVersion, 0);
+
     if (!parseQemuOptForQcow2(wipe_data)) {
         return -1;
     }
 
     android::multiinstance::setUpdateDriveShareModeFunc(updateDriveShareMode);
-    bool needApplySnapshot = read_only && isBaseOnDifferentSnapshot(snapshot_name, avdInfo);
-    DriveInitParam param = {blockDefaultType, snapshot_name,
+    const auto* cmdOpts = getConsoleAgents()->settings->android_cmdLineOptions();
+    const char* effectiveSnapshot =
+            (cmdOpts && cmdOpts->no_snapshot_load) ? nullptr : snapshot_name;
+    bool needApplySnapshot =
+            read_only && effectiveSnapshot &&
+            isBaseOnDifferentSnapshot(effectiveSnapshot, avdInfo);
+    DriveInitParam param = {blockDefaultType, effectiveSnapshot,
                             read_only ? android::base::FileShare::Read
                                       : android::base::FileShare::Write,
                             needApplySnapshot};
@@ -583,10 +668,24 @@ extern "C" int android_drive_share_init(bool wipe_data,
         return -1;
     }
     if (baseSnapshotNameFile) {
-        if (read_only && snapshot_name) {
-            fprintf(baseSnapshotNameFile, "%s", snapshot_name);
+        if (read_only && effectiveSnapshot) {
+            fprintf(baseSnapshotNameFile, "%s", effectiveSnapshot);
         }
         fclose(baseSnapshotNameFile);
+    }
+    if (clearSnapshots && !read_only) {
+        const bool internalCleared = deleteAllInternalSnapshots();
+        if (saveVersionOnSuccess && internalCleared && avdInfo) {
+            dinfo("Saving last run QEMU version for the AVD to %d",
+                  pendingQemuVersion);
+            avdInfo_setLastRunQemuVersion(avdInfo, pendingQemuVersion);
+        } else {
+            dwarning(
+                    "Leaving qemu-version.txt unchanged because incompatible "
+                    "snapshot cleanup did not complete; cleanup will retry on "
+                    "the next launch (or launch with -wipe-data when not "
+                    "using temporary overlays).");
+        }
     }
     return 0;
 }

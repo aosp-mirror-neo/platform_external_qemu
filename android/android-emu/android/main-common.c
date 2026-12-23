@@ -61,8 +61,6 @@ struct QAndroidEmulatorWindowAgent;
 
 static const int DEFAULT_PARTITION_SIZE_IN_MB = 800;
 
-static const int EMULATOR_QEMU_VERSION = 2;
-
 /***********************************************************************/
 /***********************************************************************/
 /*****                                                             *****/
@@ -993,10 +991,14 @@ static bool emulator_handleCommonEmulatorOptions(AndroidOptions* opts,
         do {
             if (!opts->data) {
                 dataImage = avdInfo_getDataImagePath(avd);
-                if (dataImage != NULL) {
+                /* A kill while the image is being created leaves it empty.
+                 * Such an image counts as missing: the first-time setup
+                 * removes it and creates it again. */
+                if (dataImage != NULL && !path_is_zero_length_file(dataImage)) {
                     D("autoconfig: -data %s", dataImage);
                     break;
                 }
+                AFREE(dataImage);
                 dataImage = avdInfo_getDefaultDataImagePath(avd);
                 if (dataImage == NULL) {
                     derror("No data image path for this configuration!");
@@ -1300,6 +1302,9 @@ static bool emulator_handleCommonEmulatorOptions(AndroidOptions* opts,
     } else if (avdInfo_getAvdFlavor(avd) == AVD_WEAR) {
         minRam = 2048;
     } else if (avdInfo_getAvdFlavor(avd) == AVD_XR) {
+        minRam = 4096;
+    } else if (avdInfo_getAvdFlavor(avd) == AVD_ANDROID_AUTO &&
+               apiLevel >= 36 && minRam < 4096) {
         minRam = 4096;
     }
 
@@ -1834,23 +1839,6 @@ bool emulator_parseCommonCommandLineOptions(int* p_argc,
     }
 
     apply_skin_quirks(avd);
-
-    int lastVersion = avdInfo_getLastRunQemuVersion(avd);
-    if (!opts->grpc_ui && lastVersion != EMULATOR_QEMU_VERSION) {
-        if (lastVersion > 0 && !opts->wipe_data) {
-            // File exists, and there is a mismatch
-            derror("AVD %s is not compatible with this emulator."
-                   "Last run QEMU version: %d, compatible QEMU version: %d",
-                   avdInfo_getName(avd), lastVersion, EMULATOR_QEMU_VERSION);
-            return false;
-        } else {
-            // Invalid version (e.g. missing file, first run) or wipe-data requested, save the last
-            // version file for future qemu2 or qemu-next runs
-            dinfo("Saving last run QEMU version for the AVD to %d",
-                  EMULATOR_QEMU_VERSION);
-            avdInfo_setLastRunQemuVersion(avd, EMULATOR_QEMU_VERSION);
-        }
-    }
 
     /* update the avd hw config from this new skin */
     avdInfo_getSkinHardwareIni(avd, opts->skin, opts->skindir);

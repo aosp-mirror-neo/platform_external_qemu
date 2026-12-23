@@ -176,7 +176,13 @@ const char* avdInfo_getApiLevelStr( const AvdInfo*  i );
 int  avdInfo_getLastRunQemuVersion( const AvdInfo*  i );
 
 /* Set the last run QEMU version used to run this AVD. */
-void avdInfo_setLastRunQemuVersion( AvdInfo*  i, int version);
+void avdInfo_setLastRunQemuVersion( const AvdInfo*  i, int version);
+
+/* Delete incompatible snapshot state (<contentPath>/snapshots and
+ * <contentPath>/snapshots.qcow2) from the AVD content directory.
+ * Returns true if all existing snapshot artifacts were removed cleanly.
+ */
+bool avdInfo_deleteSnapshotState( const AvdInfo*  i );
 
 /* Return the target string originated from rootIni. */
 const char* avdInfo_getTarget(const AvdInfo* i);

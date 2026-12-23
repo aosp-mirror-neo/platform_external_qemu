@@ -33,6 +33,9 @@ ANDROID_BEGIN_HEADER
 // Special value return
 #define EMULATOR_EXIT_STATUS_POSITIONAL_QEMU_PARAMETER (-1)
 
+// Major QEMU version recorded in the AVD's qemu-version.txt marker file.
+#define EMULATOR_QEMU_VERSION 2
+
 // Parse command-line options and setups |opt| and |hw| structures.
 // |p_argc| and |p_argv| are pointers to the command-line parameters
 // received from main(). |targetArch| is the target architecture for

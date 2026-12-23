@@ -15,6 +15,7 @@
 #include "host-common/address_space_host_media.h"
 #include "host-common/vm_operations.h"
 #include "aemu/base/AlignedBuf.h"
+#include "aemu/base/logging/Log.h"
 
 #define AS_DEVICE_DEBUG 0
 
@@ -32,6 +33,42 @@ enum class DecoderType : uint8_t {
     H264 = 1,
     Hevc = 2,
 };
+
+namespace {
+
+// One per DecoderType; update when adding a decoder.
+constexpr uint32_t kNumDecoderTypes =
+        static_cast<uint32_t>(DecoderType::Hevc) + 1;
+
+bool readBe32(base::Stream* stream, uint32_t* out) {
+    uint8_t buf[4];
+    if (stream->read(buf, sizeof(buf)) != static_cast<ssize_t>(sizeof(buf))) {
+        return false;
+    }
+    *out = (static_cast<uint32_t>(buf[0]) << 24) |
+           (static_cast<uint32_t>(buf[1]) << 16) |
+           (static_cast<uint32_t>(buf[2]) << 8) |
+           static_cast<uint32_t>(buf[3]);
+    return true;
+}
+
+bool readBe64(base::Stream* stream, uint64_t* out) {
+    uint8_t buf[8];
+    if (stream->read(buf, sizeof(buf)) != static_cast<ssize_t>(sizeof(buf))) {
+        return false;
+    }
+    *out = (static_cast<uint64_t>(buf[0]) << 56) |
+           (static_cast<uint64_t>(buf[1]) << 48) |
+           (static_cast<uint64_t>(buf[2]) << 40) |
+           (static_cast<uint64_t>(buf[3]) << 32) |
+           (static_cast<uint64_t>(buf[4]) << 24) |
+           (static_cast<uint64_t>(buf[5]) << 16) |
+           (static_cast<uint64_t>(buf[6]) << 8) |
+           static_cast<uint64_t>(buf[7]);
+    return true;
+}
+
+}  // namespace
 
 AddressSpaceHostMediaContext::AddressSpaceHostMediaContext(
     const struct AddressSpaceCreateInfo& create, const address_space_device_control_ops* ops)
@@ -65,6 +102,9 @@ void AddressSpaceHostMediaContext::save(base::Stream* stream) const {
     if (mH264Decoder != nullptr) {
         ++ numActiveDecoders;
     }
+    if (mHevcDecoder != nullptr) {
+        ++ numActiveDecoders;
+    }
 
     stream->putBe32(numActiveDecoders);
     if (mVpxDecoder != nullptr) {
@@ -86,33 +126,90 @@ void AddressSpaceHostMediaContext::save(base::Stream* stream) const {
 
 bool AddressSpaceHostMediaContext::load(base::Stream* stream) {
     deallocatePages(mGuestAddr, kNumPages);
+    mGuestAddr = 0;
+    mVpxDecoder.reset();
+    mH264Decoder.reset();
+    mHevcDecoder.reset();
     AS_DEVICE_DPRINT("Loading Host Media snapshot");
-    mGuestAddr = stream->getBe64();
-    allocatePages(mGuestAddr, kNumPages);
 
-    int numActiveDecoders = stream->getBe32();
-    for (int i = 0; i < numActiveDecoders; ++i) {
-        DecoderType t = (DecoderType)stream->getBe32();
-        switch (t) {
-        case DecoderType::Vpx:
+    if (!stream) {
+        dwarning("%s: null snapshot stream", __func__);
+        return false;
+    }
+
+    uint64_t guestAddr = 0;
+    uint32_t numActiveDecoders = 0;
+    if (!readBe64(stream, &guestAddr) ||
+        !readBe32(stream, &numActiveDecoders)) {
+        dwarning("%s: truncated host media snapshot header", __func__);
+        return false;
+    }
+    if (numActiveDecoders > kNumDecoderTypes) {
+        dwarning("%s: invalid numActiveDecoders=%u (max %u)",
+                 __func__, numActiveDecoders, kNumDecoderTypes);
+        return false;
+    }
+
+    std::unique_ptr<MediaVpxDecoder> vpx;
+    std::unique_ptr<MediaH264Decoder> h264;
+    std::unique_ptr<MediaHevcDecoder> hevc;
+
+    for (uint32_t i = 0; i < numActiveDecoders; ++i) {
+        uint32_t rawType = 0;
+        if (!readBe32(stream, &rawType)) {
+            dwarning("%s: truncated decoder type at index %u/%u",
+                     __func__, i, numActiveDecoders);
+            return false;
+        }
+        switch (rawType) {
+        case static_cast<uint32_t>(DecoderType::Vpx):
+            if (vpx) {
+                dwarning("%s: duplicate VPX decoder tag in snapshot", __func__);
+                return false;
+            }
             AS_DEVICE_DPRINT("Loading VpxDecoder snapshot");
-            mVpxDecoder.reset(MediaVpxDecoder::create());
-            mVpxDecoder->load(stream);
+            vpx.reset(MediaVpxDecoder::create());
+            if (!vpx || !vpx->load(stream)) {
+                dwarning("%s: failed to load VPX decoder snapshot", __func__);
+                return false;
+            }
             break;
-        case DecoderType::H264:
+        case static_cast<uint32_t>(DecoderType::H264):
+            if (h264) {
+                dwarning("%s: duplicate H264 decoder tag in snapshot", __func__);
+                return false;
+            }
             AS_DEVICE_DPRINT("Loading H264Decoder snapshot");
-            mH264Decoder.reset(MediaH264Decoder::create());
-            mH264Decoder->load(stream);
+            h264.reset(MediaH264Decoder::create());
+            if (!h264 || !h264->load(stream)) {
+                dwarning("%s: failed to load H264 decoder snapshot", __func__);
+                return false;
+            }
             break;
-        case DecoderType::Hevc:
+        case static_cast<uint32_t>(DecoderType::Hevc):
+            if (hevc) {
+                dwarning("%s: duplicate HEVC decoder tag in snapshot", __func__);
+                return false;
+            }
             AS_DEVICE_DPRINT("Loading HevcDecoder snapshot");
-            mHevcDecoder.reset(MediaHevcDecoder::create());
-            mHevcDecoder->load(stream);
+            hevc.reset(MediaHevcDecoder::create());
+            if (!hevc || !hevc->load(stream)) {
+                dwarning("%s: failed to load HEVC decoder snapshot", __func__);
+                return false;
+            }
             break;
         default:
-            break;
+            dwarning("%s: unknown decoder type tag %u at index %u/%u",
+                     __func__, rawType, i, numActiveDecoders);
+            return false;
         }
     }
+
+    mGuestAddr = guestAddr;
+    allocatePages(mGuestAddr, kNumPages);
+    mVpxDecoder = std::move(vpx);
+    mH264Decoder = std::move(h264);
+    mHevcDecoder = std::move(hevc);
     return true;
 }
 

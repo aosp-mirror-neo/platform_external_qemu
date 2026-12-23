@@ -80,7 +80,7 @@ function(android_compile_for_host EXE SOURCE OUT_PATH)
         SOURCE_DIR ${SOURCE}
         CMAKE_ARGS
           "-DCMAKE_TOOLCHAIN_FILE=${ANDROID_QEMU2_TOP_DIR}/android/build/cmake/toolchain-${ANDROID_HOST_TAG}.cmake"
-          "-DBREAKPAD_API_KEY=${BREAKPAD_API_KEY}"
+          "-DBREAKPAD_API_KEY_FILE=${BREAKPAD_API_KEY_FILE}"
           "-DBREAKPAD_API_URL=${BREAKPAD_API_URL}"
           "-DOPTION_TEST_LOGS=${OPTION_TEST_LOGS}"
           "-DIN_CROSS_COMPILE=TRUE"
@@ -1730,8 +1730,8 @@ function(android_install_exe TGT DST)
 
   # Make it available on the build server if needed..
   android_upload_symbols(
-    TARGET ${TGT} DIRECTORY ${ANDROID_SYMBOL_DIR} API_KEY "${BREAKPAD_API_KEY}"
-    URI "${BREAKPAD_API_URL}")
+    TARGET ${TGT} DIRECTORY ${ANDROID_SYMBOL_DIR}
+    KEY_FILE "${BREAKPAD_API_KEY_FILE}" URI "${BREAKPAD_API_URL}")
   android_install_license(${TGT} ${DST}/${TGT}${CMAKE_EXECUTABLE_SUFFIX})
   android_sign(
     INSTALL ${CMAKE_INSTALL_PREFIX}/${DST}/${TGT}${CMAKE_EXECUTABLE_SUFFIX})
@@ -1761,7 +1761,7 @@ function(android_install_shared_library)
   endif()
   android_upload_symbols(
     TARGET ${inst_TARGET} DIRECTORY ${ANDROID_SYMBOL_DIR}
-    API_KEY "${BREAKPAD_API_KEY}" URI "${BREAKPAD_API_URL}")
+    KEY_FILE "${BREAKPAD_API_KEY_FILE}" URI "${BREAKPAD_API_URL}")
   android_install_license(${inst_TARGET}
                           ${inst_TARGET}${CMAKE_SHARED_LIBRARY_SUFFIX})
   # Account for lib prefix when signing
